@@ -237,11 +237,8 @@ func TestLegacyImagesOnlyBelongToImportedAccount(t *testing.T) {
 	require.True(t, errors.Is(err, accounts.ErrNotFound))
 }
 
-func TestLoginWindowHidesCloseButtonInEmbeddedDesktop(t *testing.T) {
-	t.Setenv("XHS_DESKTOP_URL", "http://127.0.0.1:6080")
-	require.Equal(t, proto.BrowserWindowStateFullscreen, loginWindowState())
-	t.Setenv("XHS_DESKTOP_URL", "")
-	require.Equal(t, proto.BrowserWindowStateMaximized, loginWindowState(), "原生窗口保留标题栏")
+func TestLoginWindowIsMaximized(t *testing.T) {
+	require.Equal(t, proto.BrowserWindowStateMaximized, loginWindowState(), "本机登录窗口保留标题栏")
 }
 
 func TestImagePreviewLeasesAreConcurrent(t *testing.T) {

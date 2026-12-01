@@ -44,7 +44,6 @@ jobs:
           node-version: '24'
           cache: 'npm'
           cache-dependency-path: |
-            web/package-lock.json
             desktop/package-lock.json
 
       - name: Setup Go
@@ -62,7 +61,6 @@ jobs:
 
       - name: Install Dependencies
         run: |
-          npm --prefix web ci
           npm --prefix desktop ci
 
       - name: Resolve version
@@ -198,7 +196,6 @@ jobs:
             ### 📦 下载
             - **macOS Apple Silicon**：`.dmg`
             - **Windows x64**：`-setup.exe` 或 `.msi`
-            - **Linux / 服务器**：使用 [Docker 部署](https://github.com/${{ github.repository }}/blob/main/docker/README.md)
 
             ### 💾 数据目录
             - macOS：`~/Library/Application Support/com.xiaohongshu.studio/`

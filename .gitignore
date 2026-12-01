@@ -41,8 +41,8 @@ go.work.sum
 xiaohongshu-studio
 xiaohongshu-studio-*
 bin/
-web/node_modules/
-web/dist/
+desktop/ui/node_modules/
+desktop/ui/dist/
 
 # Test scripts
 test_*.sh
@@ -55,9 +55,8 @@ cookies.json
 studio.db
 studio.db-*
 data/
-docker/data/
-docker/images/
-docker/docker-compose.override.yml
+# 历史部署数据仅在本地保留，不再维护容器代码。
+docker/
 
 # 本地分析/调试产物，不进仓库
 debug/

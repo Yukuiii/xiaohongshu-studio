@@ -13,7 +13,6 @@ const binariesDir = path.join(tauriDir, "binaries");
 const browserTargetDir = path.join(tauriDir, "resources", "browser");
 
 const args = new Set(process.argv.slice(2));
-const buildWeb = args.has("--build-web");
 const skipBrowser = args.has("--skip-browser");
 const skipSidecar = args.has("--skip-sidecar");
 
@@ -251,13 +250,8 @@ async function prepareBrowser(cfg) {
 }
 
 function prepareSidecar(cfg) {
-  const distIndex = path.join(repoRoot, "web", "dist", "index.html");
-  if (buildWeb || !fs.existsSync(distIndex)) {
-    if (!fs.existsSync(path.join(repoRoot, "web", "node_modules"))) {
-      run("npm", ["--prefix", "web", "ci"]);
-    }
-    run("npm", ["--prefix", "web", "run", "build"]);
-  }
+  // 每次都构建桌面界面，避免开发启动时复用旧产物。
+  run("npm", ["run", "build:ui"], desktopDir);
 
   fs.mkdirSync(binariesDir, { recursive: true });
   const version = process.env.VERSION || "dev";
@@ -268,7 +262,7 @@ function prepareSidecar(cfg) {
   console.log(`构建 Go Sidecar (${cfg.goos}/${cfg.goarch}): ${out}`);
   run(
     "go",
-    ["build", "-tags", "desktop", `-ldflags=-s -w -X main.version=${version}`, "-o", out, "."],
+    ["build", `-ldflags=-s -w -X main.version=${version}`, "-o", out, "."],
     repoRoot,
     {
       CGO_ENABLED: "0",

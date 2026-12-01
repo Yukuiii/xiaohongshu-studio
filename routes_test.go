@@ -14,21 +14,21 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestWorkspaceRemainsPublicWithAuthentication(t *testing.T) {
+func TestDesktopUIRemainsAvailableWithAuthentication(t *testing.T) {
 	router := setupRoutes(NewAppServer(nil, "secret-token"))
 	assets := []struct {
 		path        string
 		contentType string
 		data        []byte
-	}{{"/", "text/html; charset=utf-8", webIndex}}
-	err := fs.WalkDir(webAssets, "web/dist/assets", func(name string, entry fs.DirEntry, err error) error {
+	}{{"/", "text/html; charset=utf-8", desktopIndex}}
+	err := fs.WalkDir(desktopAssets, "desktop/ui/dist/assets", func(name string, entry fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
 		if entry.IsDir() {
 			return nil
 		}
-		data, err := webAssets.ReadFile(name)
+		data, err := desktopAssets.ReadFile(name)
 		if err != nil {
 			return err
 		}
@@ -40,7 +40,7 @@ func TestWorkspaceRemainsPublicWithAuthentication(t *testing.T) {
 			path        string
 			contentType string
 			data        []byte
-		}{"/web/assets/" + strings.TrimPrefix(name, "web/dist/assets/"), contentType, data})
+		}{"/assets/" + strings.TrimPrefix(name, "desktop/ui/dist/assets/"), contentType, data})
 		return nil
 	})
 	require.NoError(t, err)
@@ -60,12 +60,15 @@ func TestWorkspaceRemainsPublicWithAuthentication(t *testing.T) {
 	}
 }
 
-func TestWorkspaceDoesNotExposeSourceOrDirectories(t *testing.T) {
+func TestDesktopUIDoesNotExposeSourceOrDirectories(t *testing.T) {
 	router := setupRoutes(NewAppServer(nil, "secret-token"))
 	for _, assetPath := range []string{
 		"/web/app.js", "/web/style.css", "/web/index.html", "/web/src/main.jsx",
-		"/web/package.json", "/web/dist/index.html", "/web/assets/",
-		"/web/assets/missing.js", "/web/assets/../index.html",
+		"/web/package.json", "/web/dist/index.html", "/web/assets/old.js",
+		"/desktop/ui/src/main.jsx", "/desktop/ui/vite.config.js",
+		"/desktop/ui/dist/index.html", "/desktop/session/vnc.html",
+		"/desktop/session/websockify", "/assets/",
+		"/assets/missing.js", "/assets/../index.html",
 	} {
 		t.Run(assetPath, func(t *testing.T) {
 			recorder := httptest.NewRecorder()

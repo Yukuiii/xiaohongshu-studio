@@ -22,8 +22,7 @@ func setupRoutes(appServer *AppServer) *gin.Engine {
 	// 健康检查
 	router.GET("/health", healthHandler)
 
-	registerWebRoutes(router)
-	router.Any("/desktop/*path", gin.WrapH(appServer.desktop))
+	registerDesktopUIRoutes(router)
 
 	// 业务 API 预检公开；未注册的协议路径仍返回 404。
 	router.OPTIONS("/api/v1/*path", func(c *gin.Context) {

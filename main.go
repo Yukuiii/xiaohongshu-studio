@@ -7,6 +7,8 @@ import (
 	"io"
 	"net"
 	"os"
+	"strconv"
+	"strings"
 
 	"github.com/Yukuiii/xiaohongshu-studio/accounts"
 	"github.com/Yukuiii/xiaohongshu-studio/browser"
@@ -30,6 +32,22 @@ func watchReaderEOF(r io.Reader, cancel context.CancelFunc) {
 	cancel()
 }
 
+// validateSidecarLaunch 限制桌面后端启动方式，不作为宿主身份认证。
+func validateSidecarLaunch(address, host string, watchStdin, printAddr bool) error {
+	if strings.TrimSpace(host) == "" || !watchStdin || !printAddr {
+		return fmt.Errorf("仅支持由桌面客户端托管启动，请打开红薯创作台应用")
+	}
+	ip, port, err := net.SplitHostPort(address)
+	if err != nil || !net.ParseIP(ip).IsLoopback() {
+		return fmt.Errorf("桌面后端只允许监听本机回环地址")
+	}
+	number, err := strconv.Atoi(port)
+	if err != nil || number < 0 || number > 65535 {
+		return fmt.Errorf("桌面后端监听端口无效")
+	}
+	return nil
+}
+
 func main() {
 	if len(os.Args) >= 2 && os.Args[1] == "--install-desktop-update" {
 		if len(os.Args) != 3 {
@@ -42,24 +60,20 @@ func main() {
 	}
 
 	var (
-		headless    bool
 		port        string
-		token       string
 		watchStdin  bool
 		printAddr   bool
 		desktopHost string
 		installer   string
 	)
-	flag.BoolVar(&headless, "headless", true, "是否无头模式")
-	flag.StringVar(&port, "port", ":18060", "端口")
-	flag.StringVar(&token, "token", "", "鉴权 Token，留空则读取 AUTH_TOKEN")
-	flag.BoolVar(&watchStdin, "watch-stdin", false, "标准输入关闭时自动优雅退出（供桌面端托管）")
-	flag.BoolVar(&printAddr, "print-addr", false, "监听就绪后向标准输出打印监听地址")
+	flag.StringVar(&port, "port", "127.0.0.1:0", "桌面后端回环监听地址")
+	flag.BoolVar(&watchStdin, "watch-stdin", false, "桌面宿主退出时自动收尾")
+	flag.BoolVar(&printAddr, "print-addr", false, "向桌面宿主报告监听地址")
 	flag.StringVar(&desktopHost, "desktop-host", "", "桌面宿主程序路径")
 	flag.StringVar(&installer, "desktop-installer", "", "当前 Windows 安装包类型")
 	flag.Parse()
-	if token == "" {
-		token = os.Getenv("AUTH_TOKEN")
+	if err := validateSidecarLaunch(port, desktopHost, watchStdin, printAddr); err != nil {
+		logrus.Fatal(err)
 	}
 
 	logrus.Infof("xiaohongshu-studio version: %s", version)
@@ -77,14 +91,14 @@ func main() {
 		logrus.Fatalf("无法初始化提示词存储: %v", err)
 	}
 
-	// 只用内置浏览器。启动时就备好，缺它直接退出，不拖到第一个请求才失败。
+	// 只用内置浏览器，缺失时直接退出，不拖到第一个请求才失败。
 	binPath, err := browser.EnsureBrowser()
 	if err != nil {
 		logrus.Fatalf("%v", err)
 	}
 	logrus.Infof("using browser binary: %s", binPath)
 
-	configs.InitHeadless(headless)
+	configs.InitHeadless(true)
 	configs.SetProxy(configs.ProxyFromEnv())
 	store, err := accounts.Open(defaultAccountsRoot(), database)
 	if err != nil {
@@ -99,28 +113,18 @@ func main() {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	if watchStdin {
-		go watchReaderEOF(os.Stdin, cancel)
-	}
+	go watchReaderEOF(os.Stdin, cancel)
 
-	var onListen func(net.Addr)
-	if printAddr {
-		onListen = func(addr net.Addr) {
-			fmt.Fprintf(os.Stdout, "XHS_STUDIO_ADDR=%s\n", addr.String())
-		}
-	}
-
-	// 账号选择按请求绑定，浏览器和 profile 由管理器持有。
-	appServer := NewAccountAppServer(manager, token)
+	appServer := NewAccountAppServer(manager, os.Getenv("AUTH_TOKEN"))
 	appServer.settings = settings
 	appServer.prompts = prompts
-	if watchStdin && printAddr && desktopHost != "" {
-		appServer.appUpdate = newDesktopUpdater(ctx, desktopHost, installer)
-		if appServer.appUpdate != nil {
-			defer appServer.appUpdate.close()
-		}
+	appServer.appUpdate = newDesktopUpdater(ctx, desktopHost, installer)
+	if appServer.appUpdate != nil {
+		defer appServer.appUpdate.close()
 	}
-	if err := appServer.StartContext(ctx, port, onListen); err != nil {
+	if err := appServer.StartContext(ctx, port, func(addr net.Addr) {
+		fmt.Fprintf(os.Stdout, "XHS_STUDIO_ADDR=%s\n", addr.String())
+	}); err != nil {
 		logrus.Fatalf("failed to run server: %v", err)
 	}
 }

@@ -105,7 +105,6 @@ type AccountManager struct {
 	loginMu       sync.Mutex
 	visualAccount string
 	visualSession string
-	onLoginEnd    func(string)
 	statusCancel  context.CancelFunc
 	statusDone    chan struct{}
 }
@@ -131,7 +130,7 @@ type accountRuntime struct {
 }
 
 func NewAccountManager(store *accounts.Store) *AccountManager {
-	m := &AccountManager{store: store, runtimes: make(map[string]*accountRuntime), idleTimeout: 10 * time.Minute, drainTimeout: 30 * time.Second, headless: configs.IsHeadless() || embeddedDesktop()}
+	m := &AccountManager{store: store, runtimes: make(map[string]*accountRuntime), idleTimeout: 10 * time.Minute, drainTimeout: 30 * time.Second, headless: configs.IsHeadless()}
 	m.checkIdentity = func(ctx context.Context, r *accountRuntime, b accountBrowser) error {
 		_, err := r.inspectIdentity(ctx, b)
 		return err
@@ -552,12 +551,6 @@ func (m *AccountManager) visualActive(id, session string) bool {
 	return session != "" && m.visualAccount == id && m.visualSession == session
 }
 
-func (m *AccountManager) revokeVisual(id, session string) {
-	if m.onLoginEnd != nil {
-		m.onLoginEnd(session)
-	}
-}
-
 func (m *AccountManager) releaseVisual(id, session string) {
 	m.loginMu.Lock()
 	if m.visualAccount == id && m.visualSession == session {
@@ -622,7 +615,6 @@ func (r *accountRuntime) openLogin(ctx context.Context) (response *LoginBrowserR
 			if candidate != "" && (b == nil || !b.Alive()) {
 				_ = r.manager.store.DiscardProfile(r.id, candidate)
 			}
-			r.manager.revokeVisual(r.id, session)
 			r.finishVisual(b, session)
 		}
 	}()
@@ -706,7 +698,6 @@ func (r *accountRuntime) monitorLogin(action *xiaohongshu.LoginAction, b account
 				r.recordLoginFailure(seq, fmt.Errorf("登录浏览器异常: %v", recovered))
 			}
 			cancel()
-			r.manager.revokeVisual(r.id, session)
 			if !stopped {
 				if err := stopAccountBrowser(b); err != nil {
 					logrus.Errorf("登录浏览器关闭失败: %v", err)
@@ -758,7 +749,6 @@ func (r *accountRuntime) monitorLogin(action *xiaohongshu.LoginAction, b account
 				return nil
 			}
 			// 先让 Chromium 完整落盘，再切换唯一的 profile 指针。
-			r.manager.revokeVisual(r.id, session)
 			if err := stopAccountBrowser(b); err != nil {
 				return err
 			}
@@ -845,7 +835,6 @@ func (r *accountRuntime) closeLogin(ctx context.Context, session string) error {
 		}
 		return nil
 	}
-	r.manager.revokeVisual(r.id, current)
 	r.service.logins.close()
 	select {
 	case <-done:
@@ -1001,13 +990,8 @@ func (m *AccountManager) closeWithTasks(tasks *PublishTaskManager, schedules *Sc
 	return m.store.Close()
 }
 
-func embeddedDesktop() bool { return os.Getenv("XHS_DESKTOP_URL") != "" }
-
-// loginWindowState 内嵌桌面直接全屏，避免用户误触窗口关闭按钮；原生窗口保留最大化。
+// loginWindowState 最大化本机登录窗口，保留标题栏。
 func loginWindowState() proto.BrowserWindowState {
-	if embeddedDesktop() {
-		return proto.BrowserWindowStateFullscreen
-	}
 	return proto.BrowserWindowStateMaximized
 }
 

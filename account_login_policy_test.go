@@ -50,8 +50,6 @@ func TestLoggedInAccountDoesNotCreateLoginCandidate(t *testing.T) {
 }
 
 func TestLoggedInLoginHTTPReturnsConflictWithoutCandidate(t *testing.T) {
-	t.Setenv("XHS_DESKTOP_URL", "")
-	t.Setenv("DISPLAY", ":policy-test")
 	manager := testAccountManager(t)
 	a := manager.store.List()[0]
 	require.NoError(t, manager.store.BindIdentity(a.ID, "user-a", "账号 A"))

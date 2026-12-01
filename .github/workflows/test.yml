@@ -22,15 +22,15 @@ jobs:
         with:
           node-version: '24'
           cache: npm
-          cache-dependency-path: web/package-lock.json
+          cache-dependency-path: desktop/package-lock.json
 
       - name: Build frontend
         run: |
-          npm --prefix web ci
-          npm --prefix web run build
+          npm --prefix desktop ci
+          npm --prefix desktop run build:ui
 
       - name: Frontend tests
-        run: npm --prefix web test
+        run: npm --prefix desktop test
 
       - name: Build
         run: go build ./...
@@ -44,13 +44,12 @@ jobs:
       - name: Unit tests
         run: |
           go test ./...
-          go test -tags desktop ./...
+          go test -race ./...
 
-      # 编译覆盖五个平台；发布仅包含具备内置浏览器的三个目标平台。
-      # 平台相关错误在发版前暴露；这里只编译，不运行浏览器。
+      # 只检查桌面端支持的平台；这里只编译，不运行浏览器。
       - name: Cross-compile check
         run: |
-          for target in darwin/arm64 darwin/amd64 linux/amd64 linux/arm64 windows/amd64; do
+          for target in darwin/arm64 windows/amd64; do
             echo "==> $target"
             GOOS=${target%/*} GOARCH=${target#*/} CGO_ENABLED=0 go build ./...
           done

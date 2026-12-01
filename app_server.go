@@ -23,7 +23,6 @@ type AppServer struct {
 	authToken          string
 	settings           *settingsStore
 	prompts            *promptStore
-	desktop            *desktopGateway
 	appUpdate          *desktopUpdater
 	tasks              *PublishTaskManager
 	schedules          *ScheduleManager
@@ -34,18 +33,15 @@ func NewAppServer(xiaohongshuService *XiaohongshuService, authToken string) *App
 	return &AppServer{
 		xiaohongshuService: xiaohongshuService,
 		authToken:          authToken,
-		desktop:            newDesktopGateway(os.Getenv("XHS_DESKTOP_URL")),
 	}
 }
 
-// NewAccountAppServer 为生产服务装配多账号管理和桌面撤销。
+// NewAccountAppServer 为桌面后端装配多账号管理和任务。
 func NewAccountAppServer(manager *AccountManager, token string) *AppServer {
 	s := NewAppServer(nil, token)
 	s.accounts = manager
 	s.tasks = NewPublishTaskManager(manager)
 	s.schedules = newScheduleManager(s)
-	s.desktop.sessionActive = manager.visualActive
-	manager.onLoginEnd = s.desktop.revoke
 	return s
 }
 

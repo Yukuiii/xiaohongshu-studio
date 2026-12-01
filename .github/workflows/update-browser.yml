@@ -38,7 +38,6 @@ jobs:
           set -euo pipefail
           VERSION=$(tr -d '[:space:]' < browser/browser_version.txt)
           ARCHIVES=(
-            "ungoogled-chromium-${VERSION}-1-x86_64_linux.tar.xz"
             "ungoogled-chromium_${VERSION}-1.1_macos.dmg"
             "ungoogled-chromium_${VERSION}-1.1_windows_x64.zip"
           )
@@ -50,4 +49,4 @@ jobs:
             curl -fsSL "${BROWSER_DOWNLOAD_BASE}/${VERSION}/${ARCHIVE}" -o "${DOWNLOAD_DIR}/${ARCHIVE}"
             printf '%s  %s\n' "$EXPECTED" "${DOWNLOAD_DIR}/${ARCHIVE}" | sha256sum --check -
           done
-          echo "Verified all three official assets for pinned fingerprint-chromium ${VERSION}. No version files were changed." >> "$GITHUB_STEP_SUMMARY"
+          echo "Verified both desktop assets for pinned fingerprint-chromium ${VERSION}. No version files were changed." >> "$GITHUB_STEP_SUMMARY"
