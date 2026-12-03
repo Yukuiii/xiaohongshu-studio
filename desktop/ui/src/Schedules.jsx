@@ -32,10 +32,19 @@ function computerTimezone() {
   catch { return ""; }
 }
 
+const intervalPresets = {
+  hourly: { label: "每小时", cron: "0 * * * *", hint: "每小时整点执行。" },
+  tenMinutes: { label: "每 10 分钟", cron: "*/10 * * * *", hint: "每小时的 00、10、20、30、40、50 分执行。" },
+};
+
 function cadence(cron = "0 9 * * *") {
   const fields = cron.trim().split(/\s+/);
   const [minute, hour, day, month, weekday] = fields;
   const result = { mode: "custom", time: "09:00", weekday: "1", day: "1", cron };
+  const normalized = fields.join(" ");
+  for (const [mode, preset] of Object.entries(intervalPresets)) {
+    if (normalized === preset.cron) return { ...result, mode };
+  }
   if (fields.length !== 5 || !/^\d+$/.test(minute) || +minute > 59 || !/^\d+$/.test(hour) || +hour > 23 || month !== "*") return result;
   result.time = `${hour.padStart(2, "0")}:${minute.padStart(2, "0")}`;
   if (day === "*" && weekday === "*") result.mode = "daily";
@@ -49,6 +58,7 @@ function cadence(cron = "0 9 * * *") {
   return result;
 }
 function cronFor(form) {
+  if (intervalPresets[form.mode]) return intervalPresets[form.mode].cron;
   if (form.mode === "custom") return form.cron.trim();
   if (!form.time || (form.mode === "monthly" && !form.day)) return "";
   const [hour, minute] = form.time.split(":").map(Number);
@@ -56,6 +66,7 @@ function cronFor(form) {
 }
 function ruleLabel(cron) {
   const rule = cadence(cron);
+  if (intervalPresets[rule.mode]) return intervalPresets[rule.mode].label;
   if (rule.mode === "daily") return `每天 ${rule.time}`;
   if (rule.mode === "weekly") return `每${weekdays[+rule.weekday]} ${rule.time}`;
   if (rule.mode === "monthly") return `每月 ${rule.day} 日 ${rule.time}`;
@@ -153,14 +164,11 @@ function ScheduleForm({ schedule, accounts, settings, needsAccount, busy, api, t
   const timezone = form.timezone;
   const imageCount = form.publication_type === "long_text" ? 0 : form.image_count;
   const missing = missingModels(settings, form.publication_type);
-  const heading = useRef(null);
-  useEffect(() => heading.current?.focus(), []);
   const change = (key, value) => setForm((previous) => ({ ...previous, [key]: value }));
   const account = accounts.find((item) => item.id === form.account_id);
   const unbound = !account?.user_id;
   return (
-    <section className="schedule-editor" aria-labelledby="schedule-editor-title">
-      <h2 id="schedule-editor-title" tabIndex={-1} ref={heading}>{schedule ? "编辑定时计划" : "新增定时计划"}</h2>
+    <div className="schedule-editor">
       <form onSubmit={(event) => {
         event.preventDefault();
         const enabled = event.nativeEvent.submitter?.value === "enable";
@@ -170,7 +178,7 @@ function ScheduleForm({ schedule, accounts, settings, needsAccount, busy, api, t
         <SetupHint missing={missing} needsAccount={needsAccount} />
         <fieldset disabled={Boolean(busy)} className="schedule-fields">
           <label htmlFor="schedule-prompt">创作提示词</label>
-          <textarea id="schedule-prompt" required rows={4} aria-describedby="schedule-prompt-help" value={form.prompt} onChange={(event) => change("prompt", event.target.value)}
+          <textarea id="schedule-prompt" required rows={8} aria-describedby="schedule-prompt-help" value={form.prompt} onChange={(event) => change("prompt", event.target.value)}
             placeholder="例如：给第一次做早餐的上班族写一道十分钟食谱，写清食材分量和步骤，像朋友分享一样自然。" />
           <p id="schedule-prompt-help" className="helper">用自己的话描述每次想写什么、写给谁，以及希望怎么写。</p>
           <div className="schedule-form-grid">
@@ -194,13 +202,16 @@ function ScheduleForm({ schedule, accounts, settings, needsAccount, busy, api, t
           <p className="helper">{imageCount ? `试写和正式发布都会生成 ${imageCount} 张配图。张数越多，通常耗时越长，费用也越高。` : "使用平台原生长文排版，不调用生图模型。"}</p>
           <div className="schedule-form-grid">
             <div><label htmlFor="schedule-mode">执行频率</label><Select id="schedule-mode" value={form.mode} onChange={(event) => change("mode", event.target.value)}>
-              <option value="daily">每天</option><option value="weekly">每周</option><option value="monthly">每月</option><option value="custom">自定义 Cron</option>
+              <option value="daily">每天</option><option value="weekly">每周</option><option value="monthly">每月</option>
+              {Object.entries(intervalPresets).map(([mode, preset]) => <option key={mode} value={mode}>{preset.label}</option>)}
+              <option value="custom">自定义 Cron</option>
             </Select></div>
-            {form.mode !== "custom" && <div><label htmlFor="schedule-time">执行时间</label><input id="schedule-time" type="time" required value={form.time} onChange={(event) => change("time", event.target.value)} /></div>}
+            {form.mode !== "custom" && !intervalPresets[form.mode] && <div><label htmlFor="schedule-time">执行时间</label><input id="schedule-time" type="time" required value={form.time} onChange={(event) => change("time", event.target.value)} /></div>}
             {form.mode === "weekly" && <div><label htmlFor="schedule-weekday">星期</label><Select id="schedule-weekday" value={form.weekday} onChange={(event) => change("weekday", event.target.value)}>{weekdays.map((day, index) => <option value={index} key={day}>{day}</option>)}</Select></div>}
             {form.mode === "monthly" && <div><label htmlFor="schedule-day">每月日期</label><input id="schedule-day" type="number" min="1" max="31" step="1" required value={form.day} onChange={(event) => change("day", event.target.value)} /></div>}
           </div>
           {form.mode === "custom" && <><label htmlFor="schedule-cron">Cron 表达式</label><input id="schedule-cron" required value={form.cron} onChange={(event) => change("cron", event.target.value)} /><p className="helper">五个字段：分 时 日 月 星期。例如 0 9 * * 1-5 表示工作日 09:00。</p></>}
+          {intervalPresets[form.mode] && <p className="helper">{intervalPresets[form.mode].hint}启用后会频繁调用模型并自动发布。</p>}
           {form.mode === "monthly" && <p className="helper">当月没有该日期时跳过该月。</p>}
           <p className="helper">服务离线时错过的时间不会补发；失败或结果未知时不会自动重试。</p>
           {active && <NextRun key={JSON.stringify([cron, timezone])} {...{ api, token, cron, timezone }} />}
@@ -215,7 +226,7 @@ function ScheduleForm({ schedule, accounts, settings, needsAccount, busy, api, t
       </form>
       <TrialPreview key={JSON.stringify([form.prompt, account?.id, form.publication_type, imageCount])} api={api} token={token}
         prompt={form.prompt} account={account} publicationType={form.publication_type} imageCount={imageCount} busy={Boolean(busy || missing?.length)} />
-    </section>
+    </div>
   );
 }
 
@@ -373,11 +384,14 @@ function SchedulePage({ api, token, active, accounts, accountsLoading, settings,
           <h1 id="schedules-title" tabIndex={-1}>定时计划</h1>
           <p className="muted">按计划自动创作并发布，离开页面后由服务继续执行。暂停只停止后续计划，已开始的执行会继续。</p>
         </div>
-        <div className="button-group"><button className="button" type="button" disabled={schedules.loading || Boolean(schedules.busy)} onClick={schedules.refresh}>刷新</button><button className="button primary" type="button" disabled={Boolean(schedules.busy)} onClick={() => openEditor({})}>新增定时计划</button></div>
+        <div className="button-group"><button className="button" type="button" disabled={schedules.loading || Boolean(schedules.busy)} onClick={schedules.refresh}>刷新</button><button className="button primary" type="button" aria-haspopup="dialog" disabled={Boolean(schedules.busy)} onClick={() => openEditor({})}>新增定时计划</button></div>
       </header>
       <ToastNotice active={active} notice={errorNotice} /><ToastNotice active={active} notice={schedules.notice} />
-      {editor ? <ScheduleForm key={editorVersion} api={api} token={token} active={active} schedule={editor.id ? editor : null} accounts={accounts} settings={settings} needsAccount={needsAccount} busy={schedules.busy} onSave={save} onCancel={() => setEditor(null)} />
-        : !schedules.loading && !schedules.error && <SetupHint missing={missingModels(settings, schedules.schedules.length ? null : "image")} needsAccount={needsAccount} />}
+      <Dialog id="schedule-editor" className="schedule-editor-dialog" open={active && Boolean(editor)}
+        title={editor?.id ? "编辑定时计划" : "新增定时计划"} closeLabel="关闭计划编辑窗口" busy={Boolean(schedules.busy)} onClose={() => setEditor(null)}>
+        {editor && <ScheduleForm key={editorVersion} api={api} token={token} active={active} schedule={editor.id ? editor : null} accounts={accounts} settings={settings} needsAccount={needsAccount} busy={schedules.busy} onSave={save} onCancel={() => setEditor(null)} />}
+      </Dialog>
+      {!editor && !schedules.loading && !schedules.error && <SetupHint missing={missingModels(settings, schedules.schedules.length ? null : "image")} needsAccount={needsAccount} />}
       {!schedules.loading && !schedules.error && !schedules.schedules.length && <div className="card schedules-empty"><h2>还没有定时计划</h2><p className="muted">填写创作提示词和执行时间，模型将自动创作并发布。</p></div>}
       <div className={`schedule-layout${showDetail && !detailDrawer ? " has-detail" : ""}`}>
         <div className="schedule-list">
@@ -396,7 +410,7 @@ function SchedulePage({ api, token, active, accounts, accountsLoading, settings,
                   aria-expanded={expanded} aria-controls={showDetail ? "schedule-detail" : undefined} aria-haspopup={detailDrawer ? "dialog" : undefined}
                   onClick={expanded ? closeDetail : () => { setEditor(null); schedules.select(schedule.id); }}
                 >详情与执行记录</button>
-                <button className="button" type="button" disabled={Boolean(schedules.busy)} onClick={() => openEditor(schedule)}>编辑</button>
+                <button className="button" type="button" aria-haspopup="dialog" disabled={Boolean(schedules.busy)} onClick={() => openEditor(schedule)}>编辑</button>
                 <button className="button" type="button" disabled={Boolean(schedules.busy)} onClick={() => schedules.mutate(`toggle-${schedule.id}`, `/schedules/${encodeURIComponent(schedule.id)}`, { method: "PUT", body: { ...inputFor(schedule), enabled: !schedule.enabled } }, schedule.enabled ? "已暂停后续执行，已开始的任务会继续。" : "定时计划已启用，将按计划自动发布。")}>{schedule.enabled ? "暂停" : "启用"}</button>
                 {canRetry(schedule) && <button className="button" type="button" disabled={Boolean(schedules.busy)} onClick={() => retry(schedule)}>{schedules.busy === `retry-${schedule.id}` ? "提交重试中…" : "重试最近执行"}</button>}
                 <button className="button danger" type="button" disabled={Boolean(schedules.busy)} onClick={() => setDeleting(schedule.id)}>删除</button>

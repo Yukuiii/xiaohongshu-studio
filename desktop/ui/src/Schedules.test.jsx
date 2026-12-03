@@ -25,7 +25,7 @@ const choiceLabels = {
   发布账号: { A: "账号A", B: "账号B" },
   发布类型: { image: "图文", long_text: "长文 · 原生文字排版" },
   配图张数: Object.fromEntries(Array.from({ length: 9 }, (_, i) => [i + 1, `${i + 1} 张`])),
-  执行频率: { daily: "每天", weekly: "每周", monthly: "每月", custom: "自定义 Cron" },
+  执行频率: { hourly: "每小时", tenMinutes: "每 10 分钟", daily: "每天", weekly: "每周", monthly: "每月", custom: "自定义 Cron" },
   星期: { 0: "周日", 1: "周一", 2: "周二", 3: "周三", 4: "周四", 5: "周五", 6: "周六" },
 };
 const change = (label, value) => {
@@ -45,6 +45,9 @@ describe("定时计划用户操作", () => {
     vi.spyOn(Intl.DateTimeFormat.prototype, "resolvedOptions").mockReturnValue({ timeZone: "Asia/Tokyo" });
     expect(screen.queryByRole("status")).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "新增定时计划" }));
+    const dialog = screen.getByRole("dialog", { name: "新增定时计划" });
+    expect(within(dialog).getByLabelText("创作提示词")).toHaveValue("");
+    expect(within(dialog).getByRole("complementary", { name: "试写预览" })).toBeVisible();
     change("计划名称（选填）", name);
     change("发布账号", "B");
     change("创作提示词", "早餐食谱");
@@ -69,6 +72,10 @@ describe("定时计划用户操作", () => {
     ["5 6 * * *", "daily"],
     ["30 8 * * 1", "weekly"],
     ["0 9 31 * *", "monthly"],
+    ["0 * * * *", "hourly"],
+    ["*/10 * * * *", "tenMinutes"],
+    ["15 * * * *", "custom"],
+    ["*/10 * * * 1-5", "custom"],
     ["*/15 8-18 * * 1-5", "custom"],
   ])("编辑 %s 时识别频率且保持执行规则", async (cron, mode) => {
     const schedule = job({ cron, prompt: "旧提示词", image_count: 4 });
@@ -77,13 +84,35 @@ describe("定时计划用户操作", () => {
     fireEvent.click(await screen.findByRole("button", { name: "编辑", exact: true }));
     expect(screen.getByLabelText("执行频率")).toHaveTextContent(choiceLabels.执行频率[mode]);
     expect(screen.getByLabelText("配图张数")).toHaveTextContent("4 张");
-    expect(screen.getByLabelText("创作提示词")).toHaveValue("旧提示词");
+    expect(within(screen.getByRole("dialog", { name: "编辑定时计划" })).getByLabelText("创作提示词")).toHaveValue("旧提示词");
     change("创作提示词", "新提示词");
     change("计划名称（选填）", "修改名称");
     fireEvent.click(screen.getByRole("button", { name: "保存并启用" }));
     await waitFor(() => expect(api.mock.calls.find(([, options]) => options.method === "PUT")?.[1].body).toEqual({
       name: "修改名称", account_id: "A", prompt: "新提示词", cron, timezone: "Asia/Shanghai", enabled: true, publication_type: "image", image_count: 4,
     }));
+  });
+
+  it.each([["hourly", "0 * * * *"], ["tenMinutes", "*/10 * * * *"]])("新建 %s 计划时预览和保存使用同一频率", async (mode, cron) => {
+    let stored;
+    const api = vi.fn(async (path, options) => {
+      if (path === "/schedules/next") return { next_run_at: "2027-01-01T12:00:00Z" };
+      if (options.method === "POST") {
+        stored = job(options.body);
+        return { schedule: stored };
+      }
+      return { schedules: stored ? [stored] : [] };
+    });
+    render(<Schedules api={api} token="key" active accounts={accounts} createRequest={1} />);
+    change("创作提示词", "早餐");
+    change("执行频率", mode);
+    expect(screen.queryByLabelText("执行时间")).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("Cron 表达式")).not.toBeInTheDocument();
+    await waitFor(() => expect(api).toHaveBeenCalledWith("/schedules/next", expect.objectContaining({ body: expect.objectContaining({ cron }) })));
+    fireEvent.click(screen.getByRole("button", { name: "保存为暂停" }));
+    const record = await screen.findByRole("article", { name: /定时计划/ });
+    expect(record).toHaveTextContent(choiceLabels.执行频率[mode]);
+    expect(stored).toMatchObject({ cron, enabled: false });
   });
 
   it("已有长文计划的列表不要求生图模型，新建图文时才提示", async () => {
@@ -127,6 +156,7 @@ describe("定时计划用户操作", () => {
     expect(screen.getByRole("button", { name: "保存为暂停" })).toBeDisabled();
     expect(screen.getByText(/无法读取时区/)).toBeVisible();
     zone.mockReturnValue({ timeZone: "Europe/Paris" });
+    fireEvent.click(screen.getByRole("button", { name: "关闭计划编辑窗口" }));
     fireEvent.click(screen.getByRole("button", { name: "新增定时计划" }));
     await waitFor(() => expect(api).toHaveBeenCalledWith("/schedules/next", expect.objectContaining({ body: { cron: "0 9 * * *", timezone: "Europe/Paris" } })));
     expect(api.mock.calls.filter(([path]) => path === "/schedules/next")).toHaveLength(1);
@@ -219,7 +249,11 @@ describe("定时计划用户操作", () => {
     if (reason === "账号") change("发布账号", "B");
     if (reason === "张数") change("配图张数", 2);
     if (reason === "格式") change("发布类型", "long_text");
-    if (reason === "切换计划") fireEvent.click(await screen.findByRole("button", { name: "编辑", exact: true }));
+    if (reason === "切换计划") {
+      fireEvent(screen.getByRole("dialog", { name: "新增定时计划" }), new Event("cancel", { cancelable: true }));
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+      fireEvent.click(await screen.findByRole("button", { name: "编辑", exact: true }));
+    }
     if (reason === "取消") fireEvent.click(screen.getByRole("button", { name: "取消编辑" }));
     if (reason === "令牌") view.rerender(<Schedules {...props} token="new" />);
     if (reason === "重新新建") { view.rerender(<Schedules {...props} createRequest={2} />); expect(screen.getByLabelText("创作提示词")).toHaveValue(""); }

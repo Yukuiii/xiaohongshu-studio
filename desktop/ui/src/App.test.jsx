@@ -207,12 +207,14 @@ describe("桌面导航", () => {
     fireEvent.click(screen.getByRole("option", { name: "2 张" }));
     fireEvent.click(screen.getByRole("button", { name: "试写一篇" }));
     const requests = () => fetch.mock.calls.filter(([url]) => url === "/api/v1/schedules/preview");
+    const editor = screen.getByRole("dialog", { name: "新增定时计划" });
     await navigatePage("workspace");
+    expect(editor).not.toHaveAttribute("open");
     expect(requests()[0][1].signal.aborted).toBe(false);
     expect(await screen.findByText("正在试写…")).toBeVisible();
     await act(async () => trial.resolve(ok({ title: "早餐示例", content: "正文", image_data_urls: ["data:image/png;base64,AA==", "data:image/png;base64,AQ=="] })));
     await navigatePage("schedules");
-    expect(await screen.findByRole("heading", { name: "早餐示例" })).toBeVisible();
+    expect(within(screen.getByRole("dialog", { name: "新增定时计划" })).getByRole("heading", { name: "早餐示例" })).toBeVisible();
     fireEvent.click(screen.getByRole("button", { name: "预览下一张配图" }));
     await navigatePage("settings");
     await navigatePage("schedules");

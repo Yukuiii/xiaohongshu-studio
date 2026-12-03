@@ -43,6 +43,9 @@ func TestNextScheduleTimeCalendarAndDST(t *testing.T) {
 		name, expression, timezone, after, want string
 	}{
 		{"strictly after minute", "* * * * *", "UTC", "2026-01-01T00:00:00Z", "2026-01-01T00:01:00Z"},
+		{"hourly on the hour", "0 * * * *", "Asia/Shanghai", "2026-01-01T00:07:30Z", "2026-01-01T01:00:00Z"},
+		{"ten minutes on the clock", "*/10 * * * *", "Asia/Shanghai", "2026-01-01T00:07:30Z", "2026-01-01T00:10:00Z"},
+		{"ten minutes at boundary", "*/10 * * * *", "Asia/Shanghai", "2026-01-01T00:50:00Z", "2026-01-01T01:00:00Z"},
 		{"timezone", "0 9 * * *", "Asia/Shanghai", "2026-01-01T00:59:30Z", "2026-01-01T01:00:00Z"},
 		{"monthly missing day", "0 9 31 * *", "UTC", "2026-04-01T00:00:00Z", "2026-05-31T09:00:00Z"},
 		{"leap day", "0 9 29 2 *", "UTC", "2026-01-01T00:00:00Z", "2028-02-29T09:00:00Z"},
