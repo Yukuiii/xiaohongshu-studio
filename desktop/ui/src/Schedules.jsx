@@ -213,8 +213,8 @@ function ScheduleForm({ schedule, accounts, settings, needsAccount, busy, api, t
           </div>
         </fieldset>
       </form>
-      {active && <TrialPreview key={JSON.stringify([form.prompt, account?.id, form.publication_type, imageCount])} api={api} token={token}
-        prompt={form.prompt} account={account} publicationType={form.publication_type} imageCount={imageCount} busy={Boolean(busy || missing?.length)} />}
+      <TrialPreview key={JSON.stringify([form.prompt, account?.id, form.publication_type, imageCount])} api={api} token={token}
+        prompt={form.prompt} account={account} publicationType={form.publication_type} imageCount={imageCount} busy={Boolean(busy || missing?.length)} />
     </section>
   );
 }

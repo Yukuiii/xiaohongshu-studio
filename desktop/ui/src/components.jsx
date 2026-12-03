@@ -7,6 +7,7 @@ export function Dialog({
   busy,
   id,
   title,
+  headerActions,
   children,
   className = "",
   closeLabel = "关闭窗口",
@@ -35,6 +36,7 @@ export function Dialog({
     >
       <div className="dialog-header">
         <h2 id={`${id}-title`}>{title}</h2>
+        {headerActions}
         <button
           type="button"
           className="icon-button"

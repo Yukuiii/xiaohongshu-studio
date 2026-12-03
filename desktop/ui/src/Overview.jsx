@@ -45,6 +45,7 @@ function HistoryPreview({ record, api, token, onClose }) {
       open
       onClose={onClose}
       title="发布记录"
+      headerActions={<PublishedNoteLink result={note?.result} />}
       closeLabel="关闭发布记录"
       closeOnBackdrop
     >
@@ -57,26 +58,21 @@ function HistoryPreview({ record, api, token, onClose }) {
         <p role="alert">{error}</p>
       ) : !note ? (
         <p role="status">正在读取发布记录…</p>
+      ) : note.title || note.content ? (
+        <NotePreview
+          title={note.title}
+          content={note.content}
+          tags={note.tags}
+          images={note.images}
+          accountId={note.account_id}
+          accountName={note.account_name}
+          publicationType={note.publication_type}
+          api={api}
+          token={token}
+          caption="本次记录的内容"
+        />
       ) : (
-        <>
-          {note.title || note.content ? (
-            <NotePreview
-              title={note.title}
-              content={note.content}
-              tags={note.tags}
-              images={note.images}
-              accountId={note.account_id}
-              accountName={note.account_name}
-              publicationType={note.publication_type}
-              api={api}
-              token={token}
-              caption="本次记录的内容"
-            />
-          ) : (
-            <p>这次执行未生成笔记。</p>
-          )}
-          <PublishedNoteLink result={note.result} />
-        </>
+        <p>这次执行未生成笔记。</p>
       )}
     </Dialog>
   );

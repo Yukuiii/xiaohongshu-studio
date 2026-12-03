@@ -108,6 +108,29 @@
 .overview-preview {
   width: min(500px, 95vw);
 }
+.overview-preview .dialog-header {
+  flex-wrap: wrap;
+  justify-content: flex-start;
+  gap: 8px 12px;
+}
+.overview-preview .dialog-header h2 {
+  margin: 0;
+}
+.overview-preview .dialog-header .icon-button {
+  margin-inline-start: auto;
+}
+.overview-preview .dialog-header > .muted {
+  order: 1;
+  flex-basis: 100%;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+@media (max-width: 420px) {
+  .overview-preview .dialog-header .button-group {
+    order: 1;
+    flex-basis: 100%;
+  }
+}
 @media (max-width: 700px) {
   .overview-records button {
     grid-template-columns: 1fr auto;

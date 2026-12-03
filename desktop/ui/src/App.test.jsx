@@ -189,6 +189,37 @@ describe("桌面导航", () => {
     expect(screen.queryByRole("link", { name: "设置", exact: true })).not.toBeInTheDocument();
   });
 
+  it("切页不中断试写，后台完成后返回仍能翻看原配图", async () => {
+    const fetch = service([]);
+    const original = fetch.getMockImplementation();
+    const trial = deferred();
+    const model = { base_url: "https://example.test/v1", model: "fixture", has_api_key: true };
+    fetch.mockImplementation((url, options) => {
+      if (url === "/api/v1/settings") return ok({ initialized: true, text: model, image: model });
+      if (url === "/api/v1/schedules/preview") return trial.promise;
+      return original(url, options);
+    });
+    render(<App />);
+    await navigatePage("schedules");
+    fireEvent.click(await screen.findByRole("button", { name: "新增定时计划" }));
+    fireEvent.change(screen.getByLabelText("创作提示词"), { target: { value: "早餐图文" } });
+    fireEvent.click(screen.getByLabelText("配图张数"));
+    fireEvent.click(screen.getByRole("option", { name: "2 张" }));
+    fireEvent.click(screen.getByRole("button", { name: "试写一篇" }));
+    const requests = () => fetch.mock.calls.filter(([url]) => url === "/api/v1/schedules/preview");
+    await navigatePage("workspace");
+    expect(requests()[0][1].signal.aborted).toBe(false);
+    expect(await screen.findByText("正在试写…")).toBeVisible();
+    await act(async () => trial.resolve(ok({ title: "早餐示例", content: "正文", image_data_urls: ["data:image/png;base64,AA==", "data:image/png;base64,AQ=="] })));
+    await navigatePage("schedules");
+    expect(await screen.findByRole("heading", { name: "早餐示例" })).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "预览下一张配图" }));
+    await navigatePage("settings");
+    await navigatePage("schedules");
+    expect(screen.getByRole("img", { name: "试写配图 2" })).toBeVisible();
+    expect(requests()).toHaveLength(1);
+  });
+
   it("每次从总览创建计划都打开新编辑器，直接导航不会打开", async () => {
     service([A]);
     render(<App />);

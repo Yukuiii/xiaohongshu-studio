@@ -38,6 +38,7 @@ it("从全局记录读取历史快照，未打开时不请求详情", async () =
     title: "旧版手动记录",
     at: "2026-04-02T01:00:00Z",
   };
+  const url = "https://www.xiaohongshu.com/explore/test123";
   const api = vi.fn(async (path) =>
     path === "/overview?page=1"
       ? wrap({
@@ -52,6 +53,7 @@ it("从全局记录读取历史快照，未打开时不请求详情", async () =
           title: "旧版手动记录",
           content: "当时发布的完整正文",
           tags: ["记录"],
+          result: { note_url: url },
         },
   );
   render(<Overview api={api} token="one" />);
@@ -61,6 +63,21 @@ it("从全局记录读取历史快照，未打开时不请求详情", async () =
   const dialog = screen.getByRole("dialog", { name: "发布记录" });
   expect(await within(dialog).findByText("当时发布的完整正文")).toBeVisible();
   expect(within(dialog).queryByRole("textbox")).not.toBeInTheDocument();
+  const header = within(dialog).getByRole("heading", { name: "发布记录" }).parentElement;
+  const link = within(dialog).getByRole("link", { name: "打开笔记" });
+  const copy = within(dialog).getByRole("button", { name: "复制链接" });
+  expect(header).toContainElement(link);
+  expect(header).toContainElement(copy);
+  expect(link).toHaveAttribute("href", url);
+  expect(link).toHaveAttribute("target", "_blank");
+  const writeText = vi.fn().mockResolvedValue(undefined);
+  vi.stubGlobal("navigator", { clipboard: { writeText } });
+  try {
+    fireEvent.click(copy);
+    expect(writeText).toHaveBeenCalledWith(url);
+  } finally { vi.unstubAllGlobals(); }
+  fireEvent.click(within(header).getByRole("button", { name: "关闭发布记录" }));
+  expect(dialog).not.toBeInTheDocument();
   expect(api.mock.calls[1][0]).toBe("/overview/records/task/t1");
 });
 it("结果未知须明确核对且提交的是所见版本，不调用重试或发布接口", async () => {

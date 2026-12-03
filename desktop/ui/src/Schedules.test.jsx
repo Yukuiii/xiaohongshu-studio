@@ -207,7 +207,7 @@ describe("定时计划用户操作", () => {
     expect(writes()).toHaveLength(1);
   });
 
-  it.each(["提示词", "账号", "格式", "张数", "切换计划", "取消", "离开", "令牌", "重新新建"])("%s 变化后丢弃迟到的试写结果", async (reason) => {
+  it.each(["提示词", "账号", "格式", "张数", "切换计划", "取消", "令牌", "重新新建"])("%s 变化后丢弃迟到的试写结果", async (reason) => {
     const old = deferred();
     const api = vi.fn(async (path) => path === "/schedules/preview" ? old.promise : { schedules: [job()] });
     const props = { api, token: "key", active: true, accounts, createRequest: 1 };
@@ -221,7 +221,6 @@ describe("定时计划用户操作", () => {
     if (reason === "格式") change("发布类型", "long_text");
     if (reason === "切换计划") fireEvent.click(await screen.findByRole("button", { name: "编辑", exact: true }));
     if (reason === "取消") fireEvent.click(screen.getByRole("button", { name: "取消编辑" }));
-    if (reason === "离开") { view.rerender(<Schedules {...props} active={false} />); view.rerender(<Schedules {...props} />); }
     if (reason === "令牌") view.rerender(<Schedules {...props} token="new" />);
     if (reason === "重新新建") { view.rerender(<Schedules {...props} createRequest={2} />); expect(screen.getByLabelText("创作提示词")).toHaveValue(""); }
     expect(signal.aborted).toBe(true);
