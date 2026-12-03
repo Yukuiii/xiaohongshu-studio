@@ -253,7 +253,7 @@ func TestUpgradeVersionTwoPreservesPublishHistory(t *testing.T) {
 	require.JSONEq(t, `{"content":"正文"}`, payload)
 	require.Equal(t, "running", status)
 	_, err = database.Exec(`INSERT INTO scheduled_jobs
-	 (id, name, account_id, account_name, user_id, keyword, cron, timezone, enabled, next_run_at, created_at, updated_at)
+	 (id, name, account_id, account_name, user_id, prompt, cron, timezone, enabled, next_run_at, created_at, updated_at)
 	 VALUES ('new-job', '新任务', 'existing', '已有账号', 'existing-user', '关键词', '0 9 * * *', 'Asia/Shanghai', 1, 3000, 2000, 2000)`)
 	require.NoError(t, err)
 }
@@ -282,7 +282,7 @@ func TestScheduleRunDatabaseConstraints(t *testing.T) {
 	_, err := database.Exec(`
 	 INSERT INTO accounts (id, name, seed, created_at, updated_at) VALUES ('account', '账号', 1, 1, 1);
 	 INSERT INTO scheduled_jobs
-	 (id, name, account_id, account_name, keyword, cron, timezone, created_at, updated_at)
+	 (id, name, account_id, account_name, prompt, cron, timezone, created_at, updated_at)
 	 VALUES ('job', '定时任务', 'account', '账号', '关键词', '* * * * *', 'UTC', 1, 1);
 	`)
 	require.NoError(t, err)
@@ -316,7 +316,7 @@ func TestScheduleRetryDatabaseConstraints(t *testing.T) {
 	database := openTestDB(t)
 	_, err := database.Exec(`
 	 INSERT INTO accounts (id, name, seed, created_at, updated_at) VALUES ('a', '账号 A', 1, 1, 1), ('b', '账号 B', 2, 1, 1);
-	 INSERT INTO scheduled_jobs (id, name, account_id, account_name, keyword, cron, timezone, created_at, updated_at)
+	 INSERT INTO scheduled_jobs (id, name, account_id, account_name, prompt, cron, timezone, created_at, updated_at)
 	 VALUES ('job', '定时任务', 'a', '账号 A', '关键词', '* * * * *', 'UTC', 1, 1);
 	 INSERT INTO schedule_runs (id, schedule_id, account_id, account_name, status, stage, scheduled_at, started_at, finished_at, snapshot)
 	 VALUES ('source', 'job', 'a', '账号 A', 'failed', 'finished', 1, 1, 2, '{}');
@@ -340,6 +340,27 @@ func TestScheduleRetryDatabaseConstraints(t *testing.T) {
 	require.Error(t, err)
 	_, err = database.Exec(`UPDATE scheduled_jobs SET publication_type = 'video' WHERE id = 'job'`)
 	require.Error(t, err)
+}
+
+func readRows(t *testing.T, database *sql.DB, query string) [][]any {
+	t.Helper()
+	rows, err := database.Query(query)
+	require.NoError(t, err)
+	defer rows.Close()
+	columns, err := rows.Columns()
+	require.NoError(t, err)
+	var result [][]any
+	for rows.Next() {
+		values := make([]any, len(columns))
+		pointers := make([]any, len(columns))
+		for i := range values {
+			pointers[i] = &values[i]
+		}
+		require.NoError(t, rows.Scan(pointers...))
+		result = append(result, values)
+	}
+	require.NoError(t, rows.Err())
+	return result
 }
 
 func TestUpgradeVersionThreePreservesSchedulesAndHistory(t *testing.T) {
@@ -382,39 +403,22 @@ func TestUpgradeVersionThreePreservesSchedulesAndHistory(t *testing.T) {
 		`SELECT * FROM drafts ORDER BY account_id`,
 		`SELECT * FROM publish_protection ORDER BY account_id`,
 		`SELECT * FROM publish_tasks ORDER BY id`,
-		`SELECT id, name, account_id, account_name, user_id, keyword, publication_type, cron, timezone, enabled, next_run_at, last_run_at, created_at, updated_at, deleted FROM scheduled_jobs ORDER BY id`,
+		`SELECT id, name, account_id, account_name, user_id, publication_type, cron, timezone, enabled, next_run_at, last_run_at, created_at, updated_at, deleted FROM scheduled_jobs ORDER BY id`,
 		`SELECT * FROM schedule_runs ORDER BY id`,
 	}
-	readRows := func(database *sql.DB, query string) [][]any {
-		rows, err := database.Query(query)
-		require.NoError(t, err)
-		defer rows.Close()
-		columns, err := rows.Columns()
-		require.NoError(t, err)
-		var result [][]any
-		for rows.Next() {
-			values := make([]any, len(columns))
-			pointers := make([]any, len(columns))
-			for i := range values {
-				pointers[i] = &values[i]
-			}
-			require.NoError(t, rows.Scan(pointers...))
-			result = append(result, values)
-		}
-		require.NoError(t, rows.Err())
-		return result
-	}
+	keywords := readRows(t, legacy, `SELECT id, keyword FROM scheduled_jobs ORDER BY id`)
 	before := make([][][]any, len(queries))
 	for i, query := range queries {
-		before[i] = readRows(legacy, query)
+		before[i] = readRows(t, legacy, query)
 	}
 	require.NoError(t, legacy.Close())
 
 	for range 2 {
 		database, err := Open(path)
 		require.NoError(t, err)
+		require.Equal(t, keywords, readRows(t, database, `SELECT id, prompt FROM scheduled_jobs ORDER BY id`))
 		for i, query := range queries {
-			require.Equal(t, before[i], readRows(database, query), query)
+			require.Equal(t, before[i], readRows(t, database, query), query)
 		}
 		var version, obsoleteColumns int
 		require.NoError(t, database.QueryRow(`PRAGMA user_version`).Scan(&version))
@@ -427,12 +431,12 @@ func TestUpgradeVersionThreePreservesSchedulesAndHistory(t *testing.T) {
 	require.NoError(t, err)
 	defer database.Close()
 	_, err = database.Exec(`INSERT INTO scheduled_jobs
-	 (id, name, account_id, account_name, user_id, keyword, cron, timezone, enabled, next_run_at, created_at, updated_at)
+	 (id, name, account_id, account_name, user_id, prompt, cron, timezone, enabled, next_run_at, created_at, updated_at)
 	 VALUES ('new', '关键词任务', 'account', '已有账号', 'bound-user', '新关键词', '* * * * *', 'UTC', 1, 4000, 3000, 3000)`)
 	require.NoError(t, err)
 }
 
-func TestUpgradeVersionFourAddsOptionalInstructions(t *testing.T) {
+func TestUpgradeVersionFourPreservesKeywordAsPrompt(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "studio.db")
 	legacy, err := sql.Open("sqlite", path)
 	require.NoError(t, err)
@@ -453,21 +457,20 @@ func TestUpgradeVersionFourAddsOptionalInstructions(t *testing.T) {
 	require.NoError(t, legacy.Close())
 	database, err := Open(path)
 	require.NoError(t, err)
-	var keyword, instructions, content, snapshot string
-	require.NoError(t, database.QueryRow(`SELECT keyword, instructions FROM scheduled_jobs WHERE id = 'job'`).Scan(&keyword, &instructions))
-	require.Equal(t, "香港 澳门", keyword)
-	require.Empty(t, instructions)
+	var prompt, content, snapshot string
+	require.NoError(t, database.QueryRow(`SELECT prompt FROM scheduled_jobs WHERE id = 'job'`).Scan(&prompt))
+	require.Equal(t, "香港 澳门", prompt)
 	require.NoError(t, database.QueryRow(`SELECT content, snapshot FROM schedule_runs WHERE id = 'history'`).Scan(&content, &snapshot))
 	require.Equal(t, "已发布正文", content)
 	require.JSONEq(t, `{"keyword":"香港 澳门"}`, snapshot)
-	_, err = database.Exec(`UPDATE scheduled_jobs SET instructions = ? WHERE id = 'job'`, "面向新手\n不要营销口吻")
+	_, err = database.Exec(`UPDATE scheduled_jobs SET prompt = ? WHERE id = 'job'`, "面向新手\n不要营销口吻")
 	require.NoError(t, err)
 	require.NoError(t, database.Close())
 	reopened, err := Open(path)
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, reopened.Close()) })
-	require.NoError(t, reopened.QueryRow(`SELECT instructions FROM scheduled_jobs WHERE id = 'job'`).Scan(&instructions))
-	require.Equal(t, "面向新手\n不要营销口吻", instructions)
+	require.NoError(t, reopened.QueryRow(`SELECT prompt FROM scheduled_jobs WHERE id = 'job'`).Scan(&prompt))
+	require.Equal(t, "面向新手\n不要营销口吻", prompt)
 }
 
 func TestUpgradeVersionFivePreservesAccountState(t *testing.T) {
@@ -568,5 +571,57 @@ func TestVerificationRequiredDatabaseConstraint(t *testing.T) {
 	for _, value := range []any{-1, 2, nil} {
 		_, err = database.Exec(`UPDATE accounts SET verification_required = ? WHERE id = 'account'`, value)
 		require.Error(t, err)
+	}
+}
+
+func TestUpgradeVersionSevenMergesPromptsInPlace(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "studio.db")
+	legacy, err := sql.Open("sqlite", path)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = legacy.Close() })
+	legacySchema, _, found := strings.Cut(schemaSQL, "-- schema version 8")
+	require.True(t, found)
+	_, err = legacy.Exec(legacySchema)
+	require.NoError(t, err)
+	_, err = legacy.Exec(`
+	 PRAGMA user_version = 7;
+	 INSERT INTO accounts (id, name, user_id, seed, created_at, updated_at) VALUES ('a', '作者', 'user-a', 1, 10, 20);
+	 INSERT INTO drafts (account_id, payload, revision, updated_at) VALUES ('a', '{"content":"手动草稿"}', 3, 20);
+	 INSERT INTO prompt_templates VALUES ('schedule_user', '旧定时模板', 20), ('compose_user', '手动模板', 20);
+	 INSERT INTO scheduled_jobs
+	 (id, name, account_id, account_name, user_id, keyword, instructions, cron, timezone, enabled, next_run_at, last_run_at, created_at, updated_at, publication_type)
+	 VALUES ('active', '早间计划', 'a', '作者', 'user-a', '社区咖啡店', '给新手写。' || char(10) || '保留细节。', '0 9 * * *', 'Asia/Shanghai', 1, 40, 30, 10, 20, 'long_text'),
+	 ('paused', '暂停计划', 'a', '作者', '', '只有关键词', '', '* * * * *', 'UTC', 0, NULL, NULL, 10, 20, 'image');
+	 INSERT INTO publish_tasks
+	 (id, account_id, account_name, user_id, kind, title, payload, fingerprint, request_id, protection_revision, status, created_at, updated_at)
+	 VALUES ('task', 'a', '作者', 'user-a', 'publish', '标题', '{}', '{}', 'request', 7, 'running', 10, 20);
+	 INSERT INTO schedule_runs
+	 (id, schedule_id, account_id, account_name, status, stage, scheduled_at, started_at, finished_at, snapshot, publish_task_id, retry_of_id)
+	 VALUES ('failed', 'active', 'a', '作者', 'failed', 'finished', 10, 10, 11, '{ "keyword": "历史关键词" }', '', ''),
+	 ('retry', 'active', 'a', '作者', 'publishing', 'publishing', 30, 30, NULL, '{ "keyword": "重试关键词", "instructions": "当时的要求", "user_id": "user-a" }', 'task', 'failed');`)
+	require.NoError(t, err)
+	queries := []string{
+		`SELECT id, name, account_id, account_name, user_id, publication_type, cron, timezone, enabled, next_run_at, last_run_at, created_at, updated_at, deleted FROM scheduled_jobs ORDER BY id`,
+		`SELECT * FROM schedule_runs ORDER BY id`, `SELECT * FROM publish_tasks ORDER BY id`,
+		`SELECT * FROM drafts ORDER BY account_id`, `SELECT * FROM prompt_templates ORDER BY name`,
+	}
+	before := make([][][]any, len(queries))
+	for i, query := range queries {
+		before[i] = readRows(t, legacy, query)
+	}
+	require.NoError(t, legacy.Close())
+	for range 2 {
+		database, err := Open(path)
+		require.NoError(t, err)
+		var version, obsolete int
+		require.NoError(t, database.QueryRow(`PRAGMA user_version`).Scan(&version))
+		require.Equal(t, schemaVersion, version)
+		require.NoError(t, database.QueryRow(`SELECT count(*) FROM pragma_table_info('scheduled_jobs') WHERE name IN ('keyword', 'instructions')`).Scan(&obsolete))
+		require.Zero(t, obsolete)
+		require.Equal(t, [][]any{{"active", "社区咖啡店\n\n给新手写。\n保留细节。"}, {"paused", "只有关键词"}}, readRows(t, database, `SELECT id, prompt FROM scheduled_jobs ORDER BY id`))
+		for i, query := range queries {
+			require.Equal(t, before[i], readRows(t, database, query), query)
+		}
+		require.NoError(t, database.Close())
 	}
 }

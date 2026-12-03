@@ -2,13 +2,10 @@ package main
 
 import (
 	"bytes"
-	"encoding/base64"
 	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -147,7 +144,7 @@ func TestSettingsAPIErrorsDoNotExposeKeysOrLogThem(t *testing.T) {
 
 func TestAIHandlersUsePersistedTextAndImageConfiguration(t *testing.T) {
 	manager := testAccountManager(t)
-	png := testPNG(t)
+
 	var calls atomic.Int32
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls.Add(1)
@@ -165,26 +162,7 @@ func TestAIHandlersUsePersistedTextAndImageConfiguration(t *testing.T) {
 		if bytes.Contains(data, []byte("-secret")) {
 			t.Error("key entered model payload")
 		}
-		var payload struct {
-			Model  string `json:"model"`
-			Prompt string `json:"prompt"`
-		}
-		if len(data) > 0 {
-			if err := json.Unmarshal(data, &payload); err != nil {
-				t.Error(err)
-			}
-		}
 		switch r.URL.Path {
-		case "/text/chat/completions":
-			if payload.Model != "text-model" {
-				t.Error("compose lost saved model")
-			}
-			json.NewEncoder(w).Encode(map[string]any{"choices": []any{map[string]any{"message": map[string]string{"content": `{"title":"草稿","content":"正文","tags":["测试"]}`}}}})
-		case "/image/images/generations":
-			if payload.Model != "image-model" || payload.Prompt != "flowers" {
-				t.Error("image lost saved model or prompt")
-			}
-			json.NewEncoder(w).Encode(map[string]any{"data": []any{map[string]string{"b64_json": base64.StdEncoding.EncodeToString(png)}}})
 		case "/text/models":
 			io.WriteString(w, `{"data":[{"id":"text-model"}]}`)
 		case "/image/models":
@@ -197,7 +175,7 @@ func TestAIHandlersUsePersistedTextAndImageConfiguration(t *testing.T) {
 	defer upstream.Close()
 	store := testSettingsStore(t)
 	_, err := store.update(settingsUpdate{
-		Text:  settingsInput(upstream.URL+"/text/chat/completions", "text-model", "text-secret"),
+		Text:  settingsInput(upstream.URL+"/text/responses", "text-model", "text-secret"),
 		Image: settingsInput(upstream.URL+"/image", "image-model", "image-secret"),
 	})
 	require.NoError(t, err)
@@ -205,31 +183,6 @@ func TestAIHandlersUsePersistedTextAndImageConfiguration(t *testing.T) {
 	server.settings, err = openSettingsStore(store.db)
 	require.NoError(t, err)
 	router := setupRoutes(server)
-	for _, config := range []any{nil, map[string]string{}, map[string]string{"base_url": " ", "api_key": " ", "model": " "}} {
-		compose := map[string]any{"topic": "选题", "sources": []composeSource{{ID: "one", Content: "原始资料"}}}
-		image := map[string]any{"prompt": "flowers"}
-		if config != nil {
-			compose["config"] = config
-			image["config"] = config
-		}
-		rec := settingsJSONRequest(t, router, http.MethodPost, "/api/v1/ai/compose", compose)
-		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
-		require.Contains(t, rec.Body.String(), "草稿")
-		rec = settingsJSONRequest(t, router, http.MethodPost, "/api/v1/ai/image", image)
-		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
-		var response struct {
-			Data struct {
-				Image workbenchImage `json:"image"`
-			} `json:"data"`
-		}
-		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &response))
-		dir, err := imageStorageDirForAccount(manager.store.List()[0].ID)
-		require.NoError(t, err)
-		require.Equal(t, dir, filepath.Dir(response.Data.Image.Path))
-		data, err := os.ReadFile(response.Data.Image.Path)
-		require.NoError(t, err)
-		require.Equal(t, png, data)
-	}
 	for _, kind := range []string{"", "text", "image"} {
 		rec := settingsJSONRequest(t, router, http.MethodPost, "/api/v1/ai/models", map[string]any{"kind": kind})
 		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
@@ -240,12 +193,12 @@ func TestAIHandlersUsePersistedTextAndImageConfiguration(t *testing.T) {
 		require.Contains(t, rec.Body.String(), want)
 		require.NotContains(t, rec.Body.String(), "-secret")
 	}
-	require.Equal(t, int32(9), calls.Load())
+	require.Equal(t, int32(3), calls.Load())
 }
 
 func TestAISettingsKeyReuseStaysOnConfiguredURL(t *testing.T) {
 	isolateImageStorage(t)
-	png := testPNG(t)
+
 	var savedCalls, temporaryCalls atomic.Int32
 	provider := func(counter *atomic.Int32, key string) *httptest.Server {
 		return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -254,10 +207,6 @@ func TestAISettingsKeyReuseStaysOnConfiguredURL(t *testing.T) {
 				t.Error("upstream received a key belonging to another configuration")
 			}
 			switch r.URL.Path {
-			case "/v1/chat/completions":
-				io.WriteString(w, `{"choices":[{"message":{"content":"{\"title\":\"题\",\"content\":\"文\"}"}}]}`)
-			case "/v1/images/generations":
-				json.NewEncoder(w).Encode(map[string]any{"data": []any{map[string]string{"b64_json": base64.StdEncoding.EncodeToString(png)}}})
 			case "/v1/models":
 				io.WriteString(w, `{"data":[{"id":"test-model"}]}`)
 			default:
@@ -277,24 +226,24 @@ func TestAISettingsKeyReuseStaysOnConfiguredURL(t *testing.T) {
 	})
 	require.NoError(t, err)
 	router := setupRoutes(server)
-	for _, endpoint := range []string{"compose", "image", "models"} {
-		body := map[string]any{"topic": "选题", "sources": []composeSource{{ID: "one", Content: "资料"}}, "prompt": "flowers"}
+	{
+		body := map[string]any{}
 		body["config"] = LLMConfig{BaseURL: saved.URL + "/v1/models/", Model: "override"}
-		rec := settingsJSONRequest(t, router, http.MethodPost, "/api/v1/ai/"+endpoint, body)
+		rec := settingsJSONRequest(t, router, http.MethodPost, "/api/v1/ai/models", body)
 		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 		for _, base := range []string{temporary.URL + "/v1", saved.URL + "/different-path"} {
 			body["config"] = LLMConfig{BaseURL: base, Model: "override"}
-			rec = settingsJSONRequest(t, router, http.MethodPost, "/api/v1/ai/"+endpoint, body)
+			rec = settingsJSONRequest(t, router, http.MethodPost, "/api/v1/ai/models", body)
 			require.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
 			require.Contains(t, rec.Body.String(), "INVALID_CONFIG")
 			require.NotContains(t, rec.Body.String(), "stored-secret")
 		}
 		body["config"] = LLMConfig{BaseURL: temporary.URL + "/v1", Model: "temporary", APIKey: "temporary-secret"}
-		rec = settingsJSONRequest(t, router, http.MethodPost, "/api/v1/ai/"+endpoint, body)
+		rec = settingsJSONRequest(t, router, http.MethodPost, "/api/v1/ai/models", body)
 		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 	}
-	require.Equal(t, int32(3), savedCalls.Load())
-	require.Equal(t, int32(3), temporaryCalls.Load())
+	require.Equal(t, int32(1), savedCalls.Load())
+	require.Equal(t, int32(1), temporaryCalls.Load())
 	for _, kind := range []string{"video", "TEXT", "unknown-secret"} {
 		rec := settingsJSONRequest(t, router, http.MethodPost, "/api/v1/ai/models", map[string]any{
 			"kind": kind, "config": LLMConfig{BaseURL: temporary.URL + "/v1", APIKey: "temporary-secret"},
@@ -303,17 +252,14 @@ func TestAISettingsKeyReuseStaysOnConfiguredURL(t *testing.T) {
 		require.Contains(t, rec.Body.String(), "INVALID_KIND")
 		require.NotContains(t, rec.Body.String(), "unknown-secret")
 	}
-	require.Equal(t, int32(3), temporaryCalls.Load())
+	require.Equal(t, int32(1), temporaryCalls.Load())
 	server.settings = nil
-	for _, endpoint := range []string{"compose", "image", "models"} {
+	{
 		body := map[string]any{
-			"config":  LLMConfig{BaseURL: temporary.URL + "/v1", Model: "legacy", APIKey: "temporary-secret"},
-			"topic":   "选题",
-			"sources": []composeSource{{ID: "one", Content: "资料"}},
-			"prompt":  "flowers",
+			"config": LLMConfig{BaseURL: temporary.URL + "/v1", Model: "legacy", APIKey: "temporary-secret"},
 		}
-		rec := settingsJSONRequest(t, router, http.MethodPost, "/api/v1/ai/"+endpoint, body)
+		rec := settingsJSONRequest(t, router, http.MethodPost, "/api/v1/ai/models", body)
 		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 	}
-	require.Equal(t, int32(6), temporaryCalls.Load())
+	require.Equal(t, int32(2), temporaryCalls.Load())
 }

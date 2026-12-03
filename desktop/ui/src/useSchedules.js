@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
 const listData = (data) => {
-  if (!Array.isArray(data?.schedules)) throw new Error("定时任务列表响应无效，请刷新重试。");
+  if (!Array.isArray(data?.schedules)) throw new Error("定时计划列表响应无效，请刷新重试。");
   return data;
 };
 const runData = (data) => {
@@ -90,11 +90,11 @@ export function useSchedules({ api, token, active }) {
       mutation.current = null;
     };
   }, [token, active]);
-  const select = (id) => {
+  const select = useCallback((id) => {
     if (mutation.current) return;
     setSelectedId(id);
     setPage(1);
-  };
+  }, []);
   const mutate = async (operation, path, options, message) => {
     if (mutation.current || !active) return false;
     const controller = new AbortController();

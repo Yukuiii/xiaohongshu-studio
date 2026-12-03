@@ -92,11 +92,6 @@ func main() {
 	if err != nil {
 		logrus.Fatalf("无法初始化模型配置存储: %v", err)
 	}
-	prompts, err := openPromptStore(database)
-	if err != nil {
-		logrus.Fatalf("无法初始化提示词存储: %v", err)
-	}
-
 	// 只用内置浏览器，缺失时直接退出，不拖到第一个请求才失败。
 	binPath, err := browser.EnsureBrowser()
 	if err != nil {
@@ -122,7 +117,6 @@ func main() {
 
 	appServer := NewAccountAppServer(manager, os.Getenv("AUTH_TOKEN"))
 	appServer.settings = settings
-	appServer.prompts = prompts
 	appServer.appUpdate = newDesktopUpdater(ctx, desktopHost, installer)
 	if appServer.appUpdate != nil {
 		defer appServer.appUpdate.close()

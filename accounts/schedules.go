@@ -25,8 +25,7 @@ var (
 type ScheduledJobInput struct {
 	Name            string `json:"name"`
 	AccountID       string `json:"account_id"`
-	Keyword         string `json:"keyword"`
-	Instructions    string `json:"instructions"`
+	Prompt          string `json:"prompt"`
 	Cron            string `json:"cron"`
 	Timezone        string `json:"timezone"`
 	Enabled         bool   `json:"enabled"`
@@ -39,8 +38,7 @@ type ScheduledJob struct {
 	AccountID       string     `json:"account_id"`
 	AccountName     string     `json:"account_name"`
 	UserID          string     `json:"-"`
-	Keyword         string     `json:"keyword"`
-	Instructions    string     `json:"instructions"`
+	Prompt          string     `json:"prompt"`
 	Cron            string     `json:"cron"`
 	Timezone        string     `json:"timezone"`
 	Enabled         bool       `json:"enabled"`
@@ -95,7 +93,7 @@ type storedScheduleSnapshot struct {
 	UserID string `json:"user_id"`
 }
 
-const scheduledJobColumns = `id, name, account_id, account_name, user_id, keyword, instructions,
+const scheduledJobColumns = `id, name, account_id, account_name, user_id, prompt,
  cron, timezone, enabled, next_run_at, last_run_at, created_at, updated_at, publication_type`
 
 const scheduledJobSummaryColumns = `,
@@ -138,13 +136,20 @@ func NextScheduleTime(expression, timezone string, after time.Time) (time.Time, 
 }
 
 func normalizeScheduledJob(input ScheduledJobInput, now time.Time) (ScheduledJobInput, *time.Time, error) {
+	input.Prompt = strings.TrimSpace(input.Prompt)
+	if input.Prompt == "" || !utf8.ValidString(input.Prompt) || utf8.RuneCountInString(input.Prompt) > 8192 {
+		return input, nil, fmt.Errorf("%w: 提示词不能为空且不能超过 8192 个字符", ErrInvalid)
+	}
+	if input.Name == "" {
+		line, _, _ := strings.Cut(input.Prompt, "\n")
+		chars := []rune(line)
+		input.Name = string(chars[:min(len(chars), 24)])
+	}
 	input.Name = strings.TrimSpace(input.Name)
-	input.Keyword = strings.TrimSpace(input.Keyword)
-	input.Instructions = strings.TrimSpace(input.Instructions)
 	input.Cron = strings.Join(strings.Fields(input.Cron), " ")
 	input.Timezone = strings.TrimSpace(input.Timezone)
-	if !validName(input.Name) || !validID(input.AccountID) || input.Keyword == "" || !utf8.ValidString(input.Keyword) || !utf8.ValidString(input.Instructions) {
-		return input, nil, fmt.Errorf("%w: 名称、账号、关键词或创作要求无效", ErrInvalid)
+	if !validName(input.Name) || !validID(input.AccountID) {
+		return input, nil, fmt.Errorf("%w: 名称或账号无效", ErrInvalid)
 	}
 	if input.PublicationType == "" {
 		input.PublicationType = "image"
@@ -186,13 +191,13 @@ func (s *Store) CreateScheduledJob(ctx context.Context, input ScheduledJobInput,
 	}
 	job := ScheduledJob{
 		ID: id, Name: input.Name, AccountID: a.ID, AccountName: a.Name, UserID: a.UserID,
-		Keyword: input.Keyword, Instructions: input.Instructions, Cron: input.Cron, Timezone: input.Timezone,
+		Prompt: input.Prompt, Cron: input.Cron, Timezone: input.Timezone,
 		Enabled: input.Enabled, NextRunAt: next, CreatedAt: now, UpdatedAt: now,
 		PublicationType: input.PublicationType,
 	}
 	_, err = s.db.ExecContext(ctx, `INSERT INTO scheduled_jobs (`+scheduledJobColumns+`)
-	 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?)`,
-		job.ID, job.Name, job.AccountID, job.AccountName, job.UserID, job.Keyword, job.Instructions,
+	 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?)`,
+		job.ID, job.Name, job.AccountID, job.AccountName, job.UserID, job.Prompt,
 		job.Cron, job.Timezone, boolInt(job.Enabled),
 		nullableTime(job.NextRunAt), now.UnixMilli(), now.UnixMilli(), job.PublicationType)
 	return job, err
@@ -217,10 +222,10 @@ func (s *Store) UpdateScheduledJob(ctx context.Context, id string, input Schedul
 		return ScheduledJob{}, fmt.Errorf("%w: 启用定时任务前必须绑定账号身份", ErrInvalid)
 	}
 	return scanScheduledJob(s.db.QueryRowContext(ctx, `UPDATE scheduled_jobs SET
-	 name = ?, account_id = ?, account_name = ?, user_id = ?, keyword = ?, instructions = ?,
+	 name = ?, account_id = ?, account_name = ?, user_id = ?, prompt = ?,
 	 cron = ?, timezone = ?, enabled = ?, next_run_at = ?, updated_at = ?, publication_type = ?
 	 WHERE id = ? AND deleted = 0 RETURNING `+scheduledJobColumns,
-		input.Name, a.ID, a.Name, a.UserID, input.Keyword, input.Instructions,
+		input.Name, a.ID, a.Name, a.UserID, input.Prompt,
 		input.Cron, input.Timezone, boolInt(input.Enabled), nullableTime(next), now.UnixMilli(), input.PublicationType, id), false)
 }
 
@@ -575,11 +580,10 @@ func scanScheduledJob(scanner interface{ Scan(...any) error }, withSummary bool)
 	var next, last sql.NullInt64
 	var created, updated int64
 	fields := []any{&job.ID, &job.Name, &job.AccountID, &job.AccountName, &job.UserID,
-		&job.Keyword, &job.Instructions, &job.Cron, &job.Timezone,
-		&enabled, &next, &last, &created, &updated, &job.PublicationType,
-		&job.LastRunID, &job.LastRunStatus, &job.LastRunError, &job.ActiveRunID}
-	if !withSummary {
-		fields = fields[:15]
+		&job.Prompt, &job.Cron, &job.Timezone,
+		&enabled, &next, &last, &created, &updated, &job.PublicationType}
+	if withSummary {
+		fields = append(fields, &job.LastRunID, &job.LastRunStatus, &job.LastRunError, &job.ActiveRunID)
 	}
 	if err := scanner.Scan(fields...); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
@@ -643,11 +647,22 @@ func scanScheduleRun(scanner interface{ Scan(...any) error }, withResult bool) (
 	if result.Valid {
 		run.Result = json.RawMessage(result.String)
 	}
-	var stored storedScheduleSnapshot
+	// 旧快照只在读取时合并，不回写历史。
+	var stored struct {
+		storedScheduleSnapshot
+		Keyword      string `json:"keyword"`
+		Instructions string `json:"instructions"`
+	}
 	if err := json.Unmarshal([]byte(snapshot), &stored); err != nil {
 		return ScheduleRun{}, err
 	}
 	run.Snapshot = stored.ScheduledJob
+	if run.Snapshot.Prompt == "" {
+		run.Snapshot.Prompt = stored.Keyword
+		if strings.TrimSpace(stored.Instructions) != "" {
+			run.Snapshot.Prompt += "\n\n" + stored.Instructions
+		}
+	}
 	run.Snapshot.UserID = stored.UserID
 	return run, nil
 }

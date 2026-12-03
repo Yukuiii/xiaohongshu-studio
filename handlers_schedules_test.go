@@ -50,7 +50,7 @@ func TestScheduledMissingImageModelCanBeConfiguredAndRetriedOnlyOnce(t *testing.
 			return
 		}
 		textCalls.Add(1)
-		json.NewEncoder(w).Encode(map[string]any{"choices": []any{map[string]any{"message": map[string]string{"content": `{"title":"重试后的笔记","content":"使用配置完成的模型自动生成。","tags":[],"image_prompt":"温暖的早餐场景"}`}}}})
+		writeTextFixture(w, `{"title":"重试后的笔记","content":"使用配置完成的模型自动生成。","tags":[],"image_prompt":"温暖的早餐场景"}`)
 	}))
 	defer upstream.Close()
 	server.settings = testSettingsStore(t)
@@ -153,13 +153,13 @@ func TestScheduledLongTextDoesNotRequireOrCallImageModel(t *testing.T) {
 			return
 		}
 		text, _ := json.Marshal(composedDraft{Title: "一篇长文", Content: content})
-		json.NewEncoder(w).Encode(map[string]any{"choices": []any{map[string]any{"message": map[string]string{"content": string(text)}}}})
+		writeTextFixture(w, string(text))
 	}))
 	defer upstream.Close()
 	server.settings = &settingsStore{}
 	server.settings.data.Text = LLMConfig{BaseURL: upstream.URL, APIKey: "key", Model: "text"}
 	due := time.Now().UTC().Truncate(time.Minute)
-	job, err := server.accounts.store.CreateScheduledJob(ctx, accounts.ScheduledJobInput{Name: "长文计划", AccountID: account.ID, Keyword: "生活", Cron: "* * * * *", Timezone: "Asia/Shanghai", Enabled: true, PublicationType: "long_text"}, due.Add(-time.Minute))
+	job, err := server.accounts.store.CreateScheduledJob(ctx, accounts.ScheduledJobInput{Name: "长文计划", AccountID: account.ID, Prompt: "生活", Cron: "* * * * *", Timezone: "Asia/Shanghai", Enabled: true, PublicationType: "long_text"}, due.Add(-time.Minute))
 	require.NoError(t, err)
 	require.Empty(t, server.scheduleView(job).ConfigurationError)
 	require.NoError(t, server.schedules.tick(ctx, due))

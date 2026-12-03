@@ -33,53 +33,45 @@ export function createAPI(getSettings, getFormSettings = getSettings) {
       token = getSettings().token,
       blob = false,
       accountId,
-      keepalive = false,
-      idempotencyKey,
     } = {},
   ) {
     const headers = {};
     if (token) headers.Authorization = `Bearer ${token}`;
-    const shared =
-      /^\/accounts(?:\/|$)/.test(path) ||
-      /^\/tasks(?:[/?]|$)/.test(path) ||
-      /^\/schedules(?:[/?]|$)/.test(path) ||
-      path === "/ai/models" ||
-      path === "/settings" ||
-      /^\/prompts(?:\/|$)/.test(path);
-    if (!shared && accountId) headers["X-XHS-Account-ID"] = accountId;
-    if (idempotencyKey) headers["Idempotency-Key"] = idempotencyKey;
-    if (body && !(body instanceof FormData))
-      headers["Content-Type"] = "application/json";
+    // 只有登录、身份检查和托管图片依赖账号；总览与计划始终是全局数据。
+    if (accountId && /^\/(?:login|account|images)\//.test(path))
+      headers["X-XHS-Account-ID"] = accountId;
+    if (body !== undefined) headers["Content-Type"] = "application/json";
     let response;
     try {
       response = await fetch(`/api/v1${path}`, {
         method,
         headers,
-        body:
-          body instanceof FormData
-            ? body
-            : body
-              ? JSON.stringify(body)
-              : undefined,
+        body: JSON.stringify(body),
         signal,
         credentials: "same-origin",
         cache: "no-store",
-        keepalive,
       });
     } catch (error) {
       if (error.name === "AbortError") throw error;
       throw new Error("无法连接服务，请检查网络以及工作台服务是否运行。");
     }
-    if (blob && response.ok) return response.blob();
+    signal?.throwIfAborted();
+    if (blob && response.ok) {
+      const data = await response.blob();
+      signal?.throwIfAborted();
+      return data;
+    }
     let payload;
     try {
       payload = await response.json();
     } catch {
+      signal?.throwIfAborted();
       throw new APIError(
         `服务返回了无法识别的响应（${response.status}），请检查服务或接口地址。`,
         response.status,
       );
     }
+    signal?.throwIfAborted();
     if (!response.ok || payload.success !== true) {
       if (response.status === 401 || response.status === 403) {
         throw new APIError(

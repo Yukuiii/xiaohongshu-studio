@@ -105,39 +105,15 @@ func TestProtectedRoutesRequireBearerToken(t *testing.T) {
 	}{
 		{http.MethodGet, "/api/v1/login/session"},
 		{http.MethodGet, "/api/v1/account/verify"},
-		{http.MethodGet, "/api/v1/draft"},
-		{http.MethodPut, "/api/v1/draft"},
-		{http.MethodDelete, "/api/v1/draft"},
-		{http.MethodGet, "/api/v1/publish-protection"},
-		{http.MethodPut, "/api/v1/publish-protection"},
+		{http.MethodGet, "/api/v1/overview"},
+		{http.MethodGet, "/api/v1/overview/records/run/example"},
+		{http.MethodPost, "/api/v1/accounts/example/review-publication"},
 		{http.MethodPost, "/api/v1/login/browser"},
 		{http.MethodDelete, "/api/v1/login/browser"},
 		{http.MethodDelete, "/api/v1/login/cookies"},
-		{http.MethodPost, "/api/v1/publish"},
-		{http.MethodPost, "/api/v1/publish_video"},
-		{http.MethodGet, "/api/v1/feeds/list"},
-		{http.MethodGet, "/api/v1/feeds/search"},
-		{http.MethodPost, "/api/v1/feeds/search"},
-		{http.MethodPost, "/api/v1/feeds/detail"},
-		{http.MethodPost, "/api/v1/feeds/bodies"},
-		{http.MethodPost, "/api/v1/user/profile"},
-		{http.MethodPost, "/api/v1/feeds/comment"},
-		{http.MethodPost, "/api/v1/feeds/comment/reply"},
-		{http.MethodPost, "/api/v1/feeds/like"},
-		{http.MethodPost, "/api/v1/feeds/favorite"},
-		{http.MethodGet, "/api/v1/user/me"},
-		{http.MethodGet, "/api/v1/notifications/unread"},
-		{http.MethodGet, "/api/v1/notifications/list"},
-		{http.MethodPost, "/api/v1/notifications/list"},
-		{http.MethodPost, "/api/v1/notifications/reply"},
-		{http.MethodPost, "/api/v1/notifications/like"},
-		{http.MethodGet, "/api/v1/prompts"},
-		{http.MethodPut, "/api/v1/prompts/compose_system"},
-		{http.MethodDelete, "/api/v1/prompts/compose_system"},
+		{http.MethodPost, "/api/v1/schedules/preview"},
+		{http.MethodPost, "/api/v1/schedules/next"},
 		{http.MethodPost, "/api/v1/ai/models"},
-		{http.MethodPost, "/api/v1/ai/compose"},
-		{http.MethodPost, "/api/v1/ai/image"},
-		{http.MethodPost, "/api/v1/images/upload"},
 		{http.MethodGet, "/api/v1/images/example.png"},
 	} {
 		t.Run(endpoint.method+" "+endpoint.path, func(t *testing.T) {
@@ -159,7 +135,7 @@ func TestProtectedRoutesRequireBearerToken(t *testing.T) {
 
 func TestAPIPreflightRemainsPublic(t *testing.T) {
 	router := setupRoutes(NewAppServer(nil, "secret-token"))
-	request := httptest.NewRequest(http.MethodOptions, "/api/v1/ai/compose", nil)
+	request := httptest.NewRequest(http.MethodOptions, "/api/v1/schedules/preview", nil)
 	request.Header.Set("Origin", "http://localhost:18060")
 	request.Header.Set("Access-Control-Request-Method", http.MethodPost)
 	request.Header.Set("Access-Control-Request-Headers", "Authorization, Content-Type")
@@ -207,17 +183,11 @@ func TestRESTRejectsCrossSiteWrites(t *testing.T) {
 			method string
 			path   string
 		}{
-			{http.MethodPost, "/api/v1/publish"},
-			{http.MethodDelete, "/api/v1/login/cookies"},
+			{http.MethodPost, "/api/v1/schedules/preview"},
+			{http.MethodPost, "/api/v1/schedules"},
+			{http.MethodPost, "/api/v1/accounts/example/review-publication"},
+			{http.MethodPut, "/api/v1/settings"},
 			{http.MethodPost, "/api/v1/login/browser"},
-			{http.MethodDelete, "/api/v1/login/browser"},
-			{http.MethodPost, "/api/v1/ai/models"},
-			{http.MethodPost, "/api/v1/ai/compose"},
-			{http.MethodPost, "/api/v1/ai/image"},
-			{http.MethodPost, "/api/v1/images/upload"},
-			{http.MethodPut, "/api/v1/draft"},
-			{http.MethodDelete, "/api/v1/draft"},
-			{http.MethodPut, "/api/v1/publish-protection"},
 		} {
 			for _, source := range []struct {
 				name        string
@@ -251,7 +221,7 @@ func TestRESTRejectsCrossSiteWrites(t *testing.T) {
 func TestRESTAcceptsSameOriginAndNativeRequests(t *testing.T) {
 	for _, token := range []string{"", "workspace-token"} {
 		router := setupRoutes(NewAppServer(nil, token))
-		for _, path := range []string{"/api/v1/publish", "/api/v1/ai/models"} {
+		for _, path := range []string{"/api/v1/ai/models"} {
 			for _, origin := range []string{"", "http://localhost:18060"} {
 				t.Run(token+path+"/"+origin, func(t *testing.T) {
 					request := httptest.NewRequest(http.MethodPost, "http://localhost:18060"+path, strings.NewReader(`{`))

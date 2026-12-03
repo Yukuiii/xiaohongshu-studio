@@ -28,10 +28,12 @@ func scheduleTestServer(t *testing.T, execute func(context.Context, *accountRunt
 	return server, account, ctx
 }
 
+const testPlanPrompt = "写一篇早餐笔记，面向\"上班族\"。\n保留 {{recent_notes}} 字样，语气自然。"
+
 func testScheduledJob(t *testing.T, server *AppServer, accountID string, due time.Time) accounts.ScheduledJob {
 	t.Helper()
 	job, err := server.accounts.store.CreateScheduledJob(context.Background(), accounts.ScheduledJobInput{
-		Name: "自动生活笔记", AccountID: accountID, Keyword: "早餐", Instructions: "面向\"上班族\"\n保留 {{keyword}} 字样，语气自然。",
+		Name: "自动生活笔记", AccountID: accountID, Prompt: testPlanPrompt,
 		Cron: "* * * * *", Timezone: "Asia/Shanghai", Enabled: true,
 	}, due.Add(-time.Minute))
 	require.NoError(t, err)
@@ -55,7 +57,7 @@ func awaitScheduleStatus(t *testing.T, server *AppServer, jobID, status string) 
 	return result
 }
 
-func TestScheduledKeywordCreationPersistsPublishedDraft(t *testing.T) {
+func TestSchedulePreviewAndRunUseSamePromptAndCover(t *testing.T) {
 	var publications atomic.Int32
 	server, account, ctx := scheduleTestServer(t, func(_ context.Context, _ *accountRuntime, task accounts.PublishTask) (json.RawMessage, error) {
 		var request PublishRequest
@@ -102,49 +104,63 @@ func TestScheduledKeywordCreationPersistsPublishedDraft(t *testing.T) {
 			return
 		}
 		var input struct {
-			Messages []struct{ Role, Content string } `json:"messages"`
+			Instructions string                           `json:"instructions"`
+			Input        []struct{ Role, Content string } `json:"input"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
 			t.Error(err)
 			w.WriteHeader(400)
 			return
 		}
-		if len(input.Messages) != 2 {
+		if r.URL.Path != "/responses" || len(input.Input) != 1 || input.Input[0].Role != "user" || input.Instructions == "" {
 			t.Error("模型未收到系统和用户消息")
 			w.WriteHeader(400)
 			return
 		}
 		var request struct {
-			Keyword      string                   `json:"keyword"`
-			Instructions string                   `json:"instructions"`
-			RecentNotes  []accounts.PublishedNote `json:"recent_notes"`
+			Prompt      string                   `json:"prompt"`
+			RecentNotes []accounts.PublishedNote `json:"recent_notes"`
 		}
-		_, rawInput, _ := strings.Cut(input.Messages[1].Content, "```json\n")
+		_, rawInput, _ := strings.Cut(input.Input[0].Content, "```json\n")
 		rawInput, _, _ = strings.Cut(rawInput, "\n```")
 		if err := json.Unmarshal([]byte(rawInput), &request); err != nil {
 			t.Error(err)
 			w.WriteHeader(400)
 			return
 		}
-		if request.Keyword != "早餐" || request.Instructions != "面向\"上班族\"\n保留 {{keyword}} 字样，语气自然。" || len(request.RecentNotes) != 1 || request.RecentNotes[0] != previous {
+		if request.Prompt != testPlanPrompt || len(request.RecentNotes) != 1 || request.RecentNotes[0] != previous {
 			t.Error("模型应收到完整创作要求及同账号已发布正文，历史内容不得再次解释为模板")
 			w.WriteHeader(400)
 			return
 		}
-		if strings.Contains(input.Messages[0].Content, "早餐") || strings.Contains(input.Messages[1].Content, "test-secret") {
-			t.Error("关键词或凭据越过提示词边界")
+		if strings.Contains(input.Instructions, "早餐") || strings.Contains(input.Input[0].Content, "test-secret") {
+			t.Error("提示词或凭据越过提示词边界")
 			w.WriteHeader(400)
 			return
 		}
 		modelCalls.Add(1)
 		text, _ := json.Marshal(composedDraft{Title: "早餐新思路", Content: "提前准备早餐，留出从容的一刻。", Tags: []string{"早餐"}})
-		json.NewEncoder(w).Encode(map[string]any{"choices": []any{map[string]any{"message": map[string]string{"content": string(text)}}}})
+		writeTextFixture(w, string(text))
 	}))
 	defer upstream.Close()
 	server.settings = &settingsStore{}
 	server.settings.data.Text = LLMConfig{BaseURL: upstream.URL, APIKey: "test-secret", Model: "test"}
 	server.settings.data.Image = LLMConfig{BaseURL: upstream.URL, APIKey: "image-test-secret", Model: "image-test"}
 	due := time.Now().UTC().Truncate(time.Minute).Add(time.Minute)
+	preview := previewRequest(t, setupRoutes(server), account.ID, testPlanPrompt, "image")
+	require.Equal(t, http.StatusOK, preview.Code, preview.Body.String())
+	var result struct {
+		Data map[string]any `json:"data"`
+	}
+	require.NoError(t, json.Unmarshal(preview.Body.Bytes(), &result))
+	require.Equal(t, map[string]any{"title": "早餐新思路", "content": "提前准备早餐，留出从容的一刻。", "tags": []any{"早餐"}, "image_data_url": "data:image/png;base64," + imageData}, result.Data)
+	require.Zero(t, publications.Load())
+	dir, err := imageStorageDir()
+	require.NoError(t, err)
+	require.NoDirExists(t, dir, "试写配图不应落盘")
+	_, totalTasks, err := server.accounts.store.ListPublishTasks(ctx, 1, 20)
+	require.NoError(t, err)
+	require.Equal(t, 1, totalTasks, "应只存在作为历史的那次发布")
 	job := testScheduledJob(t, server, account.ID, due)
 	require.NoError(t, server.schedules.tick(ctx, due))
 	run := awaitScheduleStatus(t, server, job.ID, "succeeded")
@@ -154,10 +170,10 @@ func TestScheduledKeywordCreationPersistsPublishedDraft(t *testing.T) {
 	require.NotEmpty(t, run.PublishTaskID)
 	require.Len(t, run.Images, 1)
 	require.JSONEq(t, `[]`, string(run.Sources))
-	require.Equal(t, "早餐", run.Snapshot.Keyword)
-	require.Equal(t, int32(1), modelCalls.Load())
+	require.Equal(t, testPlanPrompt, run.Snapshot.Prompt)
+	require.Equal(t, int32(2), modelCalls.Load())
 	require.Equal(t, int32(1), publications.Load())
-	require.Equal(t, int32(1), imageCalls.Load())
+	require.Equal(t, int32(2), imageCalls.Load())
 	require.NoError(t, server.schedules.tick(ctx, due))
 	_, total, err := server.accounts.store.ListScheduleRuns(ctx, job.ID, 1, 20)
 	require.NoError(t, err)
@@ -185,6 +201,49 @@ func TestScheduledModelFailureDoesNotPublish(t *testing.T) {
 	require.Empty(t, run.Title)
 	require.Equal(t, int32(1), modelCalls.Load())
 	require.Zero(t, publications.Load())
+}
+
+func TestScheduledRejectedDraftRetainsSnapshot(t *testing.T) {
+	for _, tc := range []struct {
+		name, kind, title, content, reason string
+	}{
+		{"title", "image", strings.Repeat("题", 21), "正文", "超过 20 字"},
+		{"image body with tag", "image", "标题", strings.Repeat("文", 998), "超过 1000 字"},
+		{"long body with tag", "long_text", "标题", strings.Repeat("文", 9998), "超过 10000 字"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server, account, ctx := scheduleTestServer(t, func(context.Context, *accountRuntime, accounts.PublishTask) (json.RawMessage, error) {
+				t.Error("不应发布超长稿件")
+				return nil, errors.New("不应发布")
+			})
+			draft := composedDraft{Title: tc.title, Content: tc.content, Tags: []string{"话"}, ImagePrompt: "创意"}
+			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != "/responses" {
+					t.Error("超长稿件不应生图")
+					w.WriteHeader(500)
+					return
+				}
+				text, _ := json.Marshal(draft)
+				writeTextFixture(w, string(text))
+			}))
+			defer upstream.Close()
+			cfg := LLMConfig{BaseURL: upstream.URL, APIKey: "test", Model: "test"}
+			server.settings = &settingsStore{data: modelSettings{Text: cfg, Image: cfg}}
+			r := previewRequest(t, setupRoutes(server), account.ID, testPlanPrompt, tc.kind)
+			require.Equal(t, http.StatusBadGateway, r.Code)
+			require.Contains(t, r.Body.String(), tc.reason)
+			due := time.Now().UTC().Truncate(time.Minute)
+			job, err := server.accounts.store.CreateScheduledJob(ctx, accounts.ScheduledJobInput{Prompt: testPlanPrompt, AccountID: account.ID, PublicationType: tc.kind, Cron: "* * * * *", Timezone: "UTC", Enabled: true}, due.Add(-time.Minute))
+			require.NoError(t, err)
+			require.NoError(t, server.schedules.tick(ctx, due))
+			run := awaitScheduleStatus(t, server, job.ID, "failed")
+			require.Contains(t, run.Error, tc.reason)
+			require.Equal(t, draft, composedDraft{Title: run.Title, Content: run.Content, Tags: run.Tags, ImagePrompt: run.ImagePrompt})
+			require.Equal(t, testPlanPrompt, run.Snapshot.Prompt)
+			require.Empty(t, run.PublishTaskID)
+			require.Empty(t, run.Images)
+		})
+	}
 }
 
 func TestScheduledRecoveryFindsAcceptedPublicationWithoutResubmitting(t *testing.T) {

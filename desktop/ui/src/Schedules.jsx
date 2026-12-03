@@ -1,7 +1,8 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { Dialog, PublishedNoteLink, StoredImage } from "./components.jsx";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { Dialog, PublishedNoteLink } from "./components.jsx";
 import { ToastNotice } from "./notifications.jsx";
 import { useSchedules } from "./useSchedules.js";
+import NotePreview from "./NotePreview.jsx";
 import Select from "./Select.jsx";
 import "./schedules.css";
 
@@ -43,6 +44,7 @@ function cadence(cron = "0 9 * * *") {
 }
 function cronFor(form) {
   if (form.mode === "custom") return form.cron.trim();
+  if (!form.time || (form.mode === "monthly" && !form.day)) return "";
   const [hour, minute] = form.time.split(":").map(Number);
   return `${minute} ${hour} ${form.mode === "monthly" ? form.day : "*"} * ${form.mode === "weekly" ? form.weekday : "*"}`;
 }
@@ -54,16 +56,79 @@ function ruleLabel(cron) {
   return `Cron · ${cron}`;
 }
 function inputFor(schedule) {
-  const { name, account_id, keyword, instructions = "", cron, timezone, enabled, publication_type = "image" } = schedule;
-  return { name, account_id, keyword, instructions, cron, timezone, enabled, publication_type };
+  const { name = "", account_id, prompt, cron, timezone, enabled, publication_type = "image" } = schedule;
+  return { name, account_id, prompt, cron, timezone, enabled, publication_type };
+}
+const scheduleName = (schedule) => schedule.name || schedule.prompt?.slice(0, 30) || "未命名计划";
+
+function NextRun({ api, token, cron, timezone }) {
+  const [result, setResult] = useState(null);
+  useEffect(() => {
+    if (!cron || !timezone) return;
+    const request = new AbortController();
+    const timer = setTimeout(async () => {
+      try {
+        const data = await api("/schedules/next", { method: "POST", body: { cron, timezone }, token, signal: request.signal });
+        const date = new Date(data?.next_run_at || "");
+        const label = date.toLocaleString("zh-CN", { timeZone: timezone, hour12: false });
+        if (!Number.isFinite(date.getTime())) throw new Error("服务未返回有效时间");
+        if (!request.signal.aborted) setResult(<time dateTime={data.next_run_at}>{label}（{timezone}）</time>);
+      } catch (error) {
+        if (!request.signal.aborted) setResult(`无法计算：${error.message}`);
+      }
+    }, 250);
+    return () => { clearTimeout(timer); request.abort(); };
+  }, [api, token, cron, timezone]);
+  return <p className="schedule-next" aria-live="polite">启用后，下次自动创作并发布：{result || (cron && timezone ? "正在计算…" : "请填写执行规则和时区")}</p>;
 }
 
-function ScheduleForm({ schedule, accounts, busy, onSave, onCancel }) {
+function TrialPreview({ api, token, prompt, account, publicationType, busy }) {
+  const request = useRef(null);
+  const [loading, setLoading] = useState(false);
+  const [example, setExample] = useState(null);
+  const [error, setError] = useState("");
+  useLayoutEffect(() => () => request.current?.abort(), []);
+  const preview = async () => {
+    if (request.current || busy || !prompt.trim()) return;
+    const controller = new AbortController();
+    request.current = controller;
+    setLoading(true);
+    setExample(null);
+    setError("");
+    try {
+      const data = await api("/schedules/preview", { method: "POST", token, signal: controller.signal,
+        body: { prompt: prompt.trim(), ...(account && { account_id: account.id }), publication_type: publicationType } });
+      if (!data?.title && !data?.content) throw new Error("服务未返回试写内容");
+      if (!controller.signal.aborted) setExample(data);
+    } catch (error) {
+      if (!controller.signal.aborted) setError(error.message);
+    } finally {
+      request.current = null;
+      if (!controller.signal.aborted) setLoading(false);
+    }
+  };
+  return <aside className="schedule-trial" aria-label="试写预览">
+    <div className="schedule-heading">
+      <h3>试写预览</h3>
+      <button type="button" className="button" disabled={busy || loading || !prompt.trim()} onClick={preview}>试写一篇</button>
+    </div>
+    {loading && <p role="status">正在试写…</p>}
+    {error && <p role="alert" className="schedule-error">试写失败：{error}</p>}
+    <NotePreview placeholder={!example} title={example?.title} content={example?.content} tags={example?.tags}
+      imageDataURL={example?.image_data_url} accountName={account?.name || "未选择账号"} publicationType={publicationType}
+      caption={example ? "试写示例 · 未发布" : "排版占位 · 未生成"} />
+    <p className="helper">{publicationType === "long_text" ? "试写长文只使用已配置的文字模型。" : "试写图文会调用已配置的文字模型和生图服务。"}试写不会发布，正式执行时会重新创作。不试写也能保存计划。</p>
+  </aside>;
+}
+
+function ScheduleForm({ schedule, accounts, busy, api, token, active, onSave, onCancel }) {
   const [form, setForm] = useState(() => ({
-    name: "", account_id: accounts[0]?.id || "", keyword: "", instructions: "",
-    timezone: defaultTimezone(), enabled: true, publication_type: "image",
+    name: "", account_id: accounts[0]?.id || "", prompt: "",
+    timezone: defaultTimezone(), publication_type: "image",
     ...schedule, ...cadence(schedule?.cron),
   }));
+  const cron = cronFor(form);
+  const timezone = form.timezone.trim();
   const heading = useRef(null);
   useEffect(() => heading.current?.focus(), []);
   const change = (key, value) => setForm((previous) => ({ ...previous, [key]: value }));
@@ -71,25 +136,26 @@ function ScheduleForm({ schedule, accounts, busy, onSave, onCancel }) {
   const unbound = !account?.user_id;
   return (
     <section className="schedule-editor" aria-labelledby="schedule-editor-title">
-      <h2 id="schedule-editor-title" tabIndex={-1} ref={heading}>{schedule ? "编辑定时任务" : "新增定时任务"}</h2>
+      <h2 id="schedule-editor-title" tabIndex={-1} ref={heading}>{schedule ? "编辑定时计划" : "新增定时计划"}</h2>
       <form onSubmit={(event) => {
         event.preventDefault();
-        onSave({ ...inputFor(form), name: form.name.trim(), keyword: form.keyword.trim(), instructions: form.instructions.trim(),
-          timezone: form.timezone.trim(), cron: cronFor(form) });
+        const enabled = event.nativeEvent.submitter?.value === "enable";
+        if (!account || !form.prompt.trim() || (enabled && unbound)) return;
+        onSave({ ...inputFor(form), name: form.name.trim(), prompt: form.prompt.trim(), timezone, cron, enabled });
       }}>
         <fieldset disabled={Boolean(busy)} className="schedule-fields">
+          <label htmlFor="schedule-prompt">创作提示词</label>
+          <textarea id="schedule-prompt" required rows={4} aria-describedby="schedule-prompt-help" value={form.prompt} onChange={(event) => change("prompt", event.target.value)}
+            placeholder="例如：给第一次做早餐的上班族写一道十分钟食谱，写清食材分量和步骤，像朋友分享一样自然。" />
+          <p id="schedule-prompt-help" className="helper">用自己的话描述每次想写什么、写给谁，以及希望怎么写。</p>
           <div className="schedule-form-grid">
-            <div><label htmlFor="schedule-name">任务名称</label><input id="schedule-name" required value={form.name} onChange={(event) => change("name", event.target.value)} /></div>
+            <div><label htmlFor="schedule-name">计划名称（选填）</label><input id="schedule-name" value={form.name} onChange={(event) => change("name", event.target.value)} /></div>
             <div><label htmlFor="schedule-account">发布账号</label><Select id="schedule-account" required value={form.account_id} onChange={(event) => change("account_id", event.target.value)}>
               <option value="">请选择账号</option>
               {schedule && !accounts.some((item) => item.id === form.account_id) && <option value={form.account_id}>{schedule.account_name || form.account_id}（不可用）</option>}
               {accounts.map((item) => <option key={item.id} value={item.id}>{item.name}{item.user_id ? "" : "（尚未登录绑定）"}</option>)}
             </Select></div>
           </div>
-          <label htmlFor="schedule-keyword">创作关键词</label><input id="schedule-keyword" required aria-describedby="schedule-keyword-help" value={form.keyword} onChange={(event) => change("keyword", event.target.value)} />
-          <p id="schedule-keyword-help" className="helper">模型围绕关键词自行选择切入点并创作。</p>
-          <label htmlFor="schedule-instructions">创作要求（可选）</label><textarea id="schedule-instructions" rows={3} aria-describedby="schedule-instructions-help" placeholder="例如：面向首次去港澳的游客，语气自然，给出实用建议，避免营销口吻" value={form.instructions} onChange={(event) => change("instructions", event.target.value)} />
-          <p id="schedule-instructions-help" className="helper">可指定受众、语气、风格或内容偏好；留空则由模型自由发挥。</p>
           <label htmlFor="schedule-publication-type">发布类型</label>
           <Select id="schedule-publication-type" value={form.publication_type} onChange={(event) => change("publication_type", event.target.value)}>
             <option value="image">图文 · 生成 1 张配图</option><option value="long_text">长文 · 原生文字排版</option>
@@ -107,33 +173,25 @@ function ScheduleForm({ schedule, accounts, busy, onSave, onCancel }) {
           {form.mode === "custom" && <><label htmlFor="schedule-cron">Cron 表达式</label><input id="schedule-cron" required value={form.cron} onChange={(event) => change("cron", event.target.value)} /><p className="helper">五个字段：分 时 日 月 星期。例如 0 9 * * 1-5 表示工作日 09:00。</p></>}
           {form.mode === "monthly" && <p className="helper">当月没有该日期时跳过该月。</p>}
           <p className="helper">按所选时区执行。服务离线时错过的时间不会补发；失败或结果未知时不会自动重试。</p>
-          <label className="schedule-checkbox"><input type="checkbox" checked={form.enabled} onChange={(event) => change("enabled", event.target.checked)} />启用定时任务</label>
-          {unbound && <p className="schedule-warning">此账号尚未登录绑定，可先关闭启用并保存，再到<a href="#accounts">账号页</a>完成登录。</p>}
-          <p className="schedule-consent">启用后将按计划围绕关键词自动创作并发布，无需逐次审核。使用<a href="#settings">设置中已保存的模型</a>；{form.publication_type === "long_text" ? "长文使用原生文字排版，不调用生图模型。" : "图文自动生成 1 张配图。"}</p>
-          <div className="button-group"><button type="submit" className="button primary" disabled={!account || (form.enabled && unbound)}>{busy === "save" ? "保存中…" : form.enabled ? "保存并自动发布" : "保存为暂停"}</button><button type="button" className="button" onClick={onCancel}>取消编辑</button></div>
+          {active && <NextRun key={JSON.stringify([cron, timezone])} {...{ api, token, cron, timezone }} />}
+          {!account ? <p className="helper">未选择账号也能试写，不参考发布历史。保存计划时再选账号即可。</p>
+            : unbound && <p className="schedule-warning">此账号尚未登录绑定，可先保存为暂停，再到<a href="#accounts">账号页</a>完成登录。</p>}
+          <p className="schedule-consent">启用后将按提示词自动创作并发布，无需逐次审核。暂停保存不会安排发布。</p>
+          <div className="button-group">
+            <button type="submit" value="pause" className="button" disabled={!account || !form.prompt.trim()}>保存为暂停</button>
+            <button type="submit" value="enable" className="button primary" disabled={unbound || !form.prompt.trim()}>保存并启用</button>
+            <button type="button" className="button" onClick={onCancel}>取消编辑</button>
+          </div>
         </fieldset>
       </form>
+      {active && <TrialPreview key={JSON.stringify([form.prompt, account?.id, form.publication_type])} api={api} token={token}
+        prompt={form.prompt} account={account} publicationType={form.publication_type} busy={Boolean(busy)} />}
     </section>
   );
 }
 
-function RunImage({ id, api, token, accountId, alt }) {
-  return (
-    <StoredImage
-      id={id}
-      api={api}
-      token={token}
-      accountId={accountId}
-      alt={alt}
-      figureClassName="schedule-image"
-      errorClassName="schedule-error"
-      loadingText="正在读取生成图片…"
-      caption={`图片编号：${id}`}
-    />
-  );
-}
-
 function RunRecord({ run, api, token }) {
+  const [expanded, setExpanded] = useState(false);
   return (
     <article className="schedule-run" aria-label={`执行记录：${run.title || time(run.scheduled_at)}`}>
       <div className="schedule-heading"><h3>{run.title || "尚未生成标题"}</h3><span className={`schedule-status ${run.status}`}>{statuses[run.status] || run.status}</span></div>
@@ -143,10 +201,13 @@ function RunRecord({ run, api, token }) {
         <div><dt>开始时间</dt><dd>{time(run.started_at)}</dd></div>
         <div><dt>结束时间</dt><dd>{time(run.finished_at)}</dd></div>
       </dl>
-      {run.content && <div className="schedule-prose" aria-label="笔记正文">{run.content}</div>}
-      {run.tags?.length > 0 && <p className="schedule-tags" aria-label="笔记话题">{run.tags.map((tag) => `#${tag.replace(/^#/, "")}`).join(" ")}</p>}
+      {(run.title || run.content || run.images?.length > 0) && <details className="schedule-reference" onToggle={(event) => setExpanded(event.currentTarget.open)}>
+        <summary>笔记预览</summary>
+        {expanded && <NotePreview title={run.title} content={run.content} tags={run.tags} images={run.images}
+          accountName={run.account_name || run.account_id} accountId={run.account_id} api={api} token={token}
+          publicationType={run.snapshot?.publication_type} caption="执行记录" />}
+      </details>}
       {run.image_prompt && <details className="schedule-reference"><summary>生图提示词</summary><p className="schedule-prose">{run.image_prompt}</p></details>}
-      {run.images?.length > 0 && <div className="schedule-images" aria-label="本次生成图片">{run.images.map((id, index) => <RunImage key={id} id={id} api={api} token={token} accountId={run.account_id} alt={`本次生成图片 ${index + 1}`} />)}</div>}
       {run.retry_of_id && <p className="schedule-identifiers muted">重试来源：{run.retry_of_id}</p>}
       {run.error && <p className="schedule-error">执行说明：{run.error}</p>}
       {run.status === "uncertain" && <p className="schedule-warning">发布结果尚未确定，请在小红书账号核对实际结果。此条记录不会自动重试。</p>}
@@ -163,11 +224,11 @@ function RunRecord({ run, api, token }) {
         </article>)}
       </details>}
       {run.snapshot && <details className="schedule-reference"><summary>本次执行配置</summary><dl className="schedule-meta">
-        <div><dt>任务名称</dt><dd>{run.snapshot.name}</dd></div><div><dt>创作关键词</dt><dd>{run.snapshot.keyword}</dd></div>
+        <div><dt>计划名称</dt><dd>{run.snapshot.name}</dd></div>
         <div><dt>时间规则</dt><dd>{run.snapshot.cron} · {run.snapshot.timezone}</dd></div>
         <div><dt>发布类型</dt><dd>{publicationLabel(run.snapshot.publication_type)}</dd></div>
-      </dl><h4>创作要求</h4><p className="schedule-prose">{run.snapshot.instructions || "未设置，由模型自由发挥。"}</p></details>}
-      <p className="schedule-identifiers muted">执行编号：{run.id}{run.publish_task_id && <><br />发布任务编号：{run.publish_task_id} · <a href="#tasks">查看发布任务</a></>}</p>
+      </dl><h4>创作提示词</h4><p className="schedule-prose">{run.snapshot.prompt}</p></details>}
+      <p className="schedule-identifiers muted">执行编号：{run.id}{run.publish_task_id && <><br />发布任务编号：{run.publish_task_id}</>}</p>
     </article>
   );
 }
@@ -179,18 +240,18 @@ function ScheduleDetails({ schedules, schedule, api, token, drawer, onClose }) {
     heading.current?.focus({ preventScroll: true });
   }, [selectedId, drawer]);
 
-  const title = `${schedule?.name || "已删除的定时任务"} · 执行记录`;
+  const title = `${schedule ? scheduleName(schedule) : "已删除的定时计划"} · 执行记录`;
   const history = (
     <div className="schedule-history" key={`${selectedId}:${page}`}>
       {schedule && <div className="schedule-config">
         <dl className="schedule-meta">
-          <div><dt>创作关键词</dt><dd>{schedule.keyword}</dd></div>
+          <div><dt>发布账号 / 类型</dt><dd>{schedule.account_name || schedule.account_id} · {publicationLabel(schedule.publication_type)}</dd></div>
           <div><dt>Cron / 时区</dt><dd>{schedule.cron} · {schedule.timezone}</dd></div>
         </dl>
-        <h3>创作要求</h3>
-        <p className="schedule-prose">{schedule.instructions || "未设置，由模型自由发挥。"}</p>
+        <h3>创作提示词</h3>
+        <p className="schedule-prose">{schedule.prompt}</p>
       </div>}
-      <p className="helper">以下时间按浏览器本地时区显示，计划按任务设置的时区执行。</p>
+      <p className="helper">以下时间按浏览器本地时区显示，计划按设定的时区执行。</p>
       {schedules.runsLoading && <p className="muted">正在读取执行记录…</p>}
       {!schedules.runsLoading && !schedules.runsError && !schedules.total && <p className="muted">暂无执行记录，启用后将按计划执行。</p>}
       {schedules.runs.map((run) => <RunRecord key={run.id} run={run} api={api} token={token} />)}
@@ -222,10 +283,25 @@ function ScheduleDetails({ schedules, schedule, api, token, drawer, onClose }) {
   );
 }
 
-function SchedulePage({ api, token, active, accounts }) {
+function SchedulePage({ api, token, active, accounts, createRequest, consumedRequest }) {
   const schedules = useSchedules({ api, token, active });
   const [editor, setEditor] = useState(null);
   const [deleting, setDeleting] = useState("");
+  const [editorVersion, setEditorVersion] = useState(0);
+  const { select } = schedules;
+  const openEditor = useCallback((schedule) => {
+    select("");
+    setEditor(schedule);
+    setEditorVersion((value) => value + 1);
+    setDeleting("");
+  }, [select]);
+  useEffect(() => {
+    if (!createRequest) consumedRequest.current = 0;
+    else if (active && createRequest !== consumedRequest.current) {
+      consumedRequest.current = createRequest;
+      openEditor({});
+    }
+  }, [active, createRequest, consumedRequest, openEditor]);
   const selected = schedules.schedules.find((item) => item.id === schedules.selectedId);
   const detailDrawer = useSyncExternalStore(subscribeDetailDrawer, getDetailDrawer);
   const showDetail = active && Boolean(schedules.selectedId);
@@ -242,43 +318,43 @@ function SchedulePage({ api, token, active, accounts }) {
   };
   const errorNotice = useMemo(() => {
     const error = schedules.error || (schedules.selectedId && schedules.runsError);
-    return error ? { message: `读取定时任务失败：${error}`, type: "error" } : null;
+    return error ? { message: `读取定时计划失败：${error}`, type: "error" } : null;
   }, [schedules.error, schedules.selectedId, schedules.runsError]);
   const save = async (input) => {
     const id = editor?.id;
-    const saved = await schedules.mutate("save", id ? `/schedules/${encodeURIComponent(id)}` : "/schedules", { method: id ? "PUT" : "POST", body: input }, input.enabled ? "定时任务已保存，将按计划自动发布。" : "定时任务已保存为暂停。");
+    const saved = await schedules.mutate("save", id ? `/schedules/${encodeURIComponent(id)}` : "/schedules", { method: id ? "PUT" : "POST", body: input }, input.enabled ? "定时计划已保存，将按计划自动发布。" : "定时计划已保存为暂停。");
     if (saved) setEditor(null);
   };
   const remove = async (id) => {
-    if (await schedules.mutate("delete", `/schedules/${encodeURIComponent(id)}`, { method: "DELETE" }, "定时任务已删除，历史执行记录仍保留。")) {
+    if (await schedules.mutate("delete", `/schedules/${encodeURIComponent(id)}`, { method: "DELETE" }, "定时计划已删除，历史执行记录仍保留。")) {
       setDeleting("");
       if (editor?.id === id) setEditor(null);
     }
   };
   const retry = async (schedule) => {
     if (!canRetry(schedule)) return;
-    if (await schedules.mutate(`retry-${schedule.id}`, `/schedules/${encodeURIComponent(schedule.id)}/retry`, { method: "POST", body: { run_id: schedule.last_run_id } }, "重试已接收，将按当前任务配置自动创作并发布。原计划启停状态和下次时间不变。")) schedules.select(schedule.id);
+    if (await schedules.mutate(`retry-${schedule.id}`, `/schedules/${encodeURIComponent(schedule.id)}/retry`, { method: "POST", body: { run_id: schedule.last_run_id } }, "重试已接收，将按当前计划配置自动创作并发布。原计划启停状态和下次时间不变。")) schedules.select(schedule.id);
   };
   return (
     <div className="schedules-page" aria-busy={schedules.loading}>
       <header className="intro">
         <div>
           <p className="eyebrow">让创作按时发生</p>
-          <h1 id="schedules-title" tabIndex={-1}>定时任务</h1>
+          <h1 id="schedules-title" tabIndex={-1}>定时计划</h1>
           <p className="muted">按计划自动创作并发布，离开页面后由服务继续执行。暂停只停止后续计划，已开始的执行会继续。</p>
         </div>
-        <div className="button-group"><button className="button" type="button" disabled={schedules.loading || Boolean(schedules.busy)} onClick={schedules.refresh}>刷新</button><button className="button primary" type="button" disabled={Boolean(schedules.busy)} onClick={() => { setEditor({}); setDeleting(""); }}>新增定时任务</button></div>
+        <div className="button-group"><button className="button" type="button" disabled={schedules.loading || Boolean(schedules.busy)} onClick={schedules.refresh}>刷新</button><button className="button primary" type="button" disabled={Boolean(schedules.busy)} onClick={() => openEditor({})}>新增定时计划</button></div>
       </header>
       <ToastNotice active={active} notice={errorNotice} /><ToastNotice active={active} notice={schedules.notice} />
-      {!accounts.length && <p className="schedule-warning">请先到<a href="#accounts">账号页添加并登录账号</a>，并在<a href="#settings">设置页保存文字模型</a>。</p>}
-      {editor && <ScheduleForm key={editor.id || "new"} schedule={editor.id ? editor : null} accounts={accounts} busy={schedules.busy} onSave={save} onCancel={() => setEditor(null)} />}
-      {!schedules.loading && !schedules.error && !schedules.schedules.length && <div className="card schedules-empty"><h2>还没有定时任务</h2><p className="muted">配置创作关键词和执行时间，模型将自动创作并发布。</p><p><a href="#accounts">管理发布账号</a> · <a href="#settings">配置文字模型</a></p></div>}
+      {!accounts.length && <p className="schedule-warning">配置好<a href="#settings">模型</a>即可无账号试写。要保存计划，请先<a href="#accounts">添加发布账号</a>。</p>}
+      {editor && <ScheduleForm key={editorVersion} api={api} token={token} active={active} schedule={editor.id ? editor : null} accounts={accounts} busy={schedules.busy} onSave={save} onCancel={() => setEditor(null)} />}
+      {!schedules.loading && !schedules.error && !schedules.schedules.length && <div className="card schedules-empty"><h2>还没有定时计划</h2><p className="muted">填写创作提示词和执行时间，模型将自动创作并发布。</p><p><a href="#accounts">管理发布账号</a> · <a href="#settings">配置文字模型</a></p></div>}
       <div className={`schedule-layout${showDetail && !detailDrawer ? " has-detail" : ""}`}>
         <div className="schedule-list">
           {schedules.schedules.map((schedule) => {
             const expanded = schedules.selectedId === schedule.id;
-            return <article key={schedule.id} className={`schedule-item${expanded ? " selected" : ""}`} aria-label={`定时任务：${schedule.name}`}>
-              <div className="schedule-heading"><h2>{schedule.name}</h2><span className={`schedule-status ${schedule.enabled ? "enabled" : "paused"}`}>{schedule.enabled ? "已启用" : "已暂停"}</span></div>
+            return <article key={schedule.id} className={`schedule-item${expanded ? " selected" : ""}`} aria-label={`定时计划：${scheduleName(schedule)}`}>
+              <div className="schedule-heading"><h2>{scheduleName(schedule)}</h2><span className={`schedule-status ${schedule.enabled ? "enabled" : "paused"}`}>{schedule.enabled ? "已启用" : "已暂停"}</span></div>
               <p className="muted">{schedule.account_name || schedule.account_id} · {publicationLabel(schedule.publication_type)} · {ruleLabel(schedule.cron)} · {schedule.timezone}</p>
               <dl className="schedule-meta"><div><dt>下次执行</dt><dd>{schedule.enabled ? time(schedule.next_run_at) : "已暂停"}</dd></div><div><dt>上次执行</dt><dd>{time(schedule.last_run_at)}</dd></div></dl>
               {schedule.configuration_error && <p className="schedule-error">配置问题：{schedule.configuration_error} <a href="#settings">前往设置</a></p>}
@@ -288,15 +364,15 @@ function SchedulePage({ api, token, active, accounts }) {
                 <button
                   id={`schedule-detail-trigger-${schedule.id}`} className="button" type="button" disabled={Boolean(schedules.busy)}
                   aria-expanded={expanded} aria-controls={showDetail ? "schedule-detail" : undefined} aria-haspopup={detailDrawer ? "dialog" : undefined}
-                  onClick={expanded ? closeDetail : () => schedules.select(schedule.id)}
+                  onClick={expanded ? closeDetail : () => { setEditor(null); schedules.select(schedule.id); }}
                 >详情与执行记录</button>
-                <button className="button" type="button" disabled={Boolean(schedules.busy)} onClick={() => { setEditor(schedule); setDeleting(""); }}>编辑</button>
-                <button className="button" type="button" disabled={Boolean(schedules.busy)} onClick={() => schedules.mutate(`toggle-${schedule.id}`, `/schedules/${encodeURIComponent(schedule.id)}`, { method: "PUT", body: { ...inputFor(schedule), enabled: !schedule.enabled } }, schedule.enabled ? "已暂停后续执行，已开始的任务会继续。" : "定时任务已启用，将按计划自动发布。")}>{schedule.enabled ? "暂停" : "启用"}</button>
+                <button className="button" type="button" disabled={Boolean(schedules.busy)} onClick={() => openEditor(schedule)}>编辑</button>
+                <button className="button" type="button" disabled={Boolean(schedules.busy)} onClick={() => schedules.mutate(`toggle-${schedule.id}`, `/schedules/${encodeURIComponent(schedule.id)}`, { method: "PUT", body: { ...inputFor(schedule), enabled: !schedule.enabled } }, schedule.enabled ? "已暂停后续执行，已开始的任务会继续。" : "定时计划已启用，将按计划自动发布。")}>{schedule.enabled ? "暂停" : "启用"}</button>
                 {canRetry(schedule) && <button className="button" type="button" disabled={Boolean(schedules.busy)} onClick={() => retry(schedule)}>{schedules.busy === `retry-${schedule.id}` ? "提交重试中…" : "重试最近执行"}</button>}
                 <button className="button danger" type="button" disabled={Boolean(schedules.busy)} onClick={() => setDeleting(schedule.id)}>删除</button>
               </div>
               {canRetry(schedule) && <p className="helper">重试将使用当前配置重新创作并自动发布，保留原执行记录，不改变计划启停状态。</p>}
-              {deleting === schedule.id && <div className="schedule-delete" role="group" aria-label={`确认删除 ${schedule.name}`}><p>删除「{schedule.name}」并停止后续计划？执行记录会保留；正在执行时无法删除。</p><div className="button-group"><button className="button danger" type="button" disabled={Boolean(schedules.busy)} onClick={() => remove(schedule.id)}>确认删除</button><button className="button" type="button" disabled={Boolean(schedules.busy)} onClick={() => setDeleting("")}>取消删除</button></div></div>}
+              {deleting === schedule.id && <div className="schedule-delete" role="group" aria-label={`确认删除 ${scheduleName(schedule)}`}><p>删除「{scheduleName(schedule)}」并停止后续计划？执行记录会保留；正在执行时无法删除。</p><div className="button-group"><button className="button danger" type="button" disabled={Boolean(schedules.busy)} onClick={() => remove(schedule.id)}>确认删除</button><button className="button" type="button" disabled={Boolean(schedules.busy)} onClick={() => setDeleting("")}>取消删除</button></div></div>}
             </article>;
           })}
         </div>
@@ -307,5 +383,6 @@ function SchedulePage({ api, token, active, accounts }) {
 }
 
 export default function Schedules(props) {
-  return <SchedulePage key={props.token} {...props} />;
+  const consumedRequest = useRef(0);
+  return <SchedulePage key={props.token} {...props} consumedRequest={consumedRequest} />;
 }

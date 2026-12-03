@@ -1,13 +1,23 @@
 import { useEffect, useState } from "react";
 import { Dialog } from "./components.jsx";
+import Select from "./Select.jsx";
 import DesktopUpdate from "./DesktopUpdate.jsx";
 import { ToastNotice } from "./notifications.jsx";
 
-export default function Settings({ workbench: wb, active = true }) {
+export default function Settings({ config, active = true }) {
   const [confirmClear, setConfirmClear] = useState(false);
+  const [menuRequest, setMenuRequest] = useState(null);
   useEffect(() => {
-    if (!active) setConfirmClear(false);
+    if (!active) {
+      setConfirmClear(false);
+      setMenuRequest(null);
+    }
   }, [active]);
+  async function loadModels(kind) {
+    if (await config.readModels(kind)) {
+      setMenuRequest((previous) => ({ kind, sequence: (previous?.sequence ?? 0) + 1 }));
+    }
+  }
   return (
     <>
       <header className="intro">
@@ -21,10 +31,10 @@ export default function Settings({ workbench: wb, active = true }) {
       </header>
       {active && (
         <DesktopUpdate
-          key={wb.settings.token}
-          api={wb.api}
-          token={wb.settings.token}
-          busy={wb.busy}
+          key={config.settings.token}
+          api={config.api}
+          token={config.settings.token}
+          busy={config.busy}
         />
       )}
       <form
@@ -32,7 +42,7 @@ export default function Settings({ workbench: wb, active = true }) {
         className="card settings-form"
         onSubmit={(event) => {
           event.preventDefault();
-          wb.saveSettings();
+          config.saveSettings();
         }}
       >
         <div className="section-heading">
@@ -43,7 +53,7 @@ export default function Settings({ workbench: wb, active = true }) {
           已保存的 API Key 不会返回界面。
         </p>
         {["text", "image"].map((kind) => (
-          <fieldset key={kind} disabled={wb.busy || wb.settingsLoading}>
+          <fieldset key={kind} disabled={config.busy || config.settingsLoading}>
             <legend>
               {kind === "text" ? (
                 <>
@@ -59,34 +69,35 @@ export default function Settings({ workbench: wb, active = true }) {
             <input
               type="url"
               id={`${kind}-url`}
-              value={wb.settingsForm[kind].base_url}
+              value={config.settingsForm[kind].base_url}
               onChange={(event) =>
-                wb.changeSetting(kind, "base_url", event.target.value)
+                config.changeSetting(kind, "base_url", event.target.value)
               }
               placeholder={
                 kind === "text"
                   ? "https://api.openai.com/v1"
                   : "支持图片生成的兼容接口地址"
               }
-              disabled={wb.busy}
+              disabled={config.busy}
             />
+            {kind === "text" && <p className="helper">试写和定时写稿只使用流式 Responses API。可填写基础地址或完整的 /responses 端点。</p>}
             <label htmlFor={`${kind}-key`}>API Key</label>
             <input
               type="password"
               id={`${kind}-key`}
               autoComplete="off"
-              value={wb.settingsForm[kind].api_key}
+              value={config.settingsForm[kind].api_key}
               onChange={(event) =>
-                wb.changeSetting(kind, "api_key", event.target.value)
+                config.changeSetting(kind, "api_key", event.target.value)
               }
               placeholder={
-                wb.settingsForm[kind].has_api_key
+                config.settingsForm[kind].has_api_key
                   ? "服务端已保存，留空保留原密钥"
                   : `填写${kind === "text" ? "文字" : "生图"}模型的密钥`
               }
-              disabled={wb.busy}
+              disabled={config.busy}
             />
-            {wb.settingsForm[kind].has_api_key && (
+            {config.settingsForm[kind].has_api_key && (
               <p className="helper">
                 同一接口可沿用已保存的密钥；更换接口地址时请填写新的 API Key。
               </p>
@@ -95,31 +106,36 @@ export default function Settings({ workbench: wb, active = true }) {
             <div className="input-action">
               <input
                 id={`${kind}-model`}
-                list={`${kind}-models`}
-                value={wb.settingsForm[kind].model}
+                value={config.settingsForm[kind].model}
                 onChange={(event) =>
-                  wb.changeSetting(kind, "model", event.target.value)
+                  config.changeSetting(kind, "model", event.target.value)
                 }
                 placeholder="填写模型名称，或读取列表选择"
-                disabled={wb.busy}
+                disabled={config.busy}
               />
               <button
                 type="button"
                 id={`${kind}-models-button`}
                 className="button small"
-                onClick={() => wb.readModels(kind)}
-                disabled={wb.busy}
+                onClick={() => loadModels(kind)}
+                disabled={config.busy}
               >
-                {wb.operation === `${kind}-models`
+                {config.operation === `${kind}-models`
                   ? "正在读取…"
                   : "读取模型列表"}
               </button>
             </div>
-            <datalist id={`${kind}-models`}>
-              {wb.models[kind].map((model, index) => (
-                <option key={`${model}-${index}`} value={model} />
-              ))}
-            </datalist>
+            {active && config.models[kind].length > 0 && <>
+              <label htmlFor={`${kind}-choices`}>可用{kind === "text" ? "文字" : "生图"}模型（{config.models[kind].length}）</label>
+              <Select id={`${kind}-choices`}
+                value={config.models[kind].includes(config.settingsForm[kind].model) ? config.settingsForm[kind].model : ""}
+                disabled={config.busy || config.settingsLoading}
+                openRequest={menuRequest?.kind === kind ? menuRequest.sequence : 0}
+                onChange={(event) => config.changeSetting(kind, "model", event.target.value)}>
+                <option value="" disabled>从列表选择模型</option>
+                {config.models[kind].map((model) => <option key={model} value={model}>{model}</option>)}
+              </Select>
+            </>}
           </fieldset>
         ))}
         <details className="advanced">
@@ -129,29 +145,29 @@ export default function Settings({ workbench: wb, active = true }) {
             type="password"
             id="service-token"
             autoComplete="off"
-            value={wb.settingsForm.token}
+            value={config.settingsForm.token}
             onChange={(event) =>
-              wb.changeSetting("token", "", event.target.value)
+              config.changeSetting("token", "", event.target.value)
             }
             placeholder="仅在服务启用访问保护时填写"
-            disabled={wb.busy}
+            disabled={config.busy}
           />
           <p className="helper">
             这是工作台服务的访问凭证，与模型 API Key 不同。
           </p>
         </details>
-        <ToastNotice notice={wb.settingsStatus} />
+        <ToastNotice notice={config.settingsStatus} />
         <div className="dialog-actions">
           <button
             type="button"
             id="clear-settings"
             className="button quiet"
             onClick={() => setConfirmClear(true)}
-            disabled={wb.busy || wb.settingsLoading || !wb.settingsReady}
+            disabled={config.busy || config.settingsLoading || !config.settingsReady}
           >
             清空模型配置
           </button>
-          <button type="submit" className="button primary" disabled={wb.busy}>
+          <button type="submit" className="button primary" disabled={config.busy}>
             保存设置
           </button>
         </div>
@@ -159,19 +175,19 @@ export default function Settings({ workbench: wb, active = true }) {
       <Dialog
         open={active && confirmClear}
         onClose={() => setConfirmClear(false)}
-        busy={wb.busy}
+        busy={config.busy}
         id="clear-model-settings"
         title="清空服务端模型配置？"
       >
         <p className="muted">
           将删除文字和生图模型的地址、名称及 API
-          Key，所有使用此工作台的浏览器都会受到影响。账号、草稿和本浏览器的服务访问令牌会保留。
+          Key，所有使用此工作台的浏览器都会受到影响。账号和本浏览器的服务访问令牌会保留。
         </p>
         <div className="dialog-actions">
           <button
             type="button"
             className="button"
-            disabled={wb.busy}
+            disabled={config.busy}
             onClick={() => setConfirmClear(false)}
           >
             取消
@@ -179,9 +195,9 @@ export default function Settings({ workbench: wb, active = true }) {
           <button
             type="button"
             className="button primary"
-            disabled={wb.busy}
+            disabled={config.busy}
             onClick={async () => {
-              if (await wb.clearSettings()) setConfirmClear(false);
+              if (await config.clearSettings()) setConfirmClear(false);
             }}
           >
             确认清空

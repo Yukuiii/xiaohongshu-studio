@@ -1,12 +1,15 @@
 package main
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/Yukuiii/xiaohongshu-studio/accounts"
 	"github.com/gin-gonic/gin"
@@ -72,20 +75,93 @@ func respondScheduleError(c *gin.Context, err error) {
 	}
 }
 
-func (s *AppServer) bindScheduleInput(c *gin.Context) (accounts.ScheduledJobInput, bool) {
-	var input accounts.ScheduledJobInput
+func bindScheduleJSON(c *gin.Context, input any) bool {
 	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 64<<10)
 	decoder := json.NewDecoder(c.Request.Body)
-	if err := decoder.Decode(&input); err != nil {
+	if err := decoder.Decode(input); err != nil {
 		respondError(c, http.StatusBadRequest, "INVALID_SCHEDULE", "定时任务配置格式无效或内容过长", nil)
-		return input, false
+		return false
 	}
 	var extra any
 	if err := decoder.Decode(&extra); err != io.EOF {
 		respondError(c, http.StatusBadRequest, "INVALID_SCHEDULE", "请求只能包含一个配置对象", nil)
-		return input, false
+		return false
 	}
-	return input, true
+	return true
+}
+
+func (s *AppServer) previewScheduleHandler(c *gin.Context) {
+	var input struct {
+		AccountID       string `json:"account_id"`
+		Prompt          string `json:"prompt"`
+		PublicationType string `json:"publication_type"`
+	}
+	if !bindScheduleJSON(c, &input) {
+		return
+	}
+	input.Prompt = strings.TrimSpace(input.Prompt)
+	if input.Prompt == "" || utf8.RuneCountInString(input.Prompt) > 8192 {
+		respondError(c, http.StatusBadRequest, "INVALID_SCHEDULE", "提示词不能为空且不能超过 8192 个字符", nil)
+		return
+	}
+	if input.PublicationType == "" {
+		input.PublicationType = "image"
+	}
+	if input.PublicationType != "image" && input.PublicationType != "long_text" {
+		respondError(c, http.StatusBadRequest, "INVALID_SCHEDULE", "发布类型必须是 image 或 long_text", nil)
+		return
+	}
+	if input.AccountID != "" {
+		if !s.requireManager(c) {
+			return
+		}
+		if _, err := s.accounts.store.Get(input.AccountID); err != nil {
+			respondScheduleError(c, err)
+			return
+		}
+	}
+	cfg, imageConfig, err := s.scheduleModels(input.PublicationType)
+	if err != nil {
+		respondError(c, http.StatusBadRequest, "INVALID_CONFIG", err.Error(), nil)
+		return
+	}
+	ctx := c.Request.Context()
+	draft, err := s.composeScheduleDraft(ctx, cfg, input.AccountID, input.Prompt, input.PublicationType)
+	if err != nil {
+		respondAIError(c, err)
+		return
+	}
+	result := gin.H{"title": draft.Title, "content": draft.Content, "tags": draft.Tags}
+	if input.PublicationType == "image" {
+		data, err := generateScheduleImage(ctx, imageConfig, draft)
+		if err != nil {
+			respondAIError(c, err)
+			return
+		}
+		if _, err := imageExtension(data); err != nil {
+			respondAIError(c, err)
+			return
+		}
+		result["image_data_url"] = "data:" + http.DetectContentType(data) + ";base64," + base64.StdEncoding.EncodeToString(data)
+	}
+	c.Header("Cache-Control", "no-store")
+	respondSuccess(c, result, "试写完成，未发布")
+}
+
+func (s *AppServer) nextScheduleHandler(c *gin.Context) {
+	var input struct {
+		Cron     string `json:"cron"`
+		Timezone string `json:"timezone"`
+	}
+	if !bindScheduleJSON(c, &input) {
+		return
+	}
+	next, err := accounts.NextScheduleTime(input.Cron, input.Timezone, time.Now())
+	if err != nil {
+		respondScheduleError(c, err)
+		return
+	}
+	respondSuccess(c, gin.H{"next_run_at": next}, "下次执行时间已计算")
 }
 
 func (s *AppServer) listSchedulesHandler(c *gin.Context) {
@@ -108,8 +184,8 @@ func (s *AppServer) createScheduleHandler(c *gin.Context) {
 	if !s.requireScheduleManager(c) {
 		return
 	}
-	input, ok := s.bindScheduleInput(c)
-	if !ok {
+	var input accounts.ScheduledJobInput
+	if !bindScheduleJSON(c, &input) {
 		return
 	}
 	job, err := s.accounts.store.CreateScheduledJob(c.Request.Context(), input, time.Now())
@@ -136,8 +212,8 @@ func (s *AppServer) updateScheduleHandler(c *gin.Context) {
 	if !s.requireScheduleManager(c) {
 		return
 	}
-	input, ok := s.bindScheduleInput(c)
-	if !ok {
+	var input accounts.ScheduledJobInput
+	if !bindScheduleJSON(c, &input) {
 		return
 	}
 	job, err := s.accounts.store.UpdateScheduledJob(c.Request.Context(), c.Param("id"), input, time.Now())

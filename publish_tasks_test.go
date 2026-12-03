@@ -83,7 +83,7 @@ func awaitTaskStatus(t *testing.T, store *accounts.Store, id string, expected ac
 	return task
 }
 
-func TestPublishTaskHTTPReturnsBeforeExecutionAndSurvivesRequestCancellation(t *testing.T) {
+func TestPublicationSurvivesSubmitContextCancellation(t *testing.T) {
 	started := make(chan context.Context, 1)
 	finish := make(chan struct{})
 	server, account := taskTestServer(t, func(ctx context.Context, _ *accountRuntime, task accounts.PublishTask) (json.RawMessage, error) {
@@ -100,10 +100,8 @@ func TestPublishTaskHTTPReturnsBeforeExecutionAndSurvivesRequestCancellation(t *
 	router := setupRoutes(server)
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
-	body := `{"title":"后台发布","content":"正文","images":["/tmp/image.png"],"tags":[],"visibility":"公开可见"}`
-	response := taskHTTPRequest(t, router, newTaskHTTPRequest(http.MethodPost, "/api/v1/publish", account.ID, "request-one", body).WithContext(ctx))
-	require.Equal(t, http.StatusAccepted, response.Code, response.Body.String())
-	task := taskResponse(t, response)
+	task, err := server.tasks.SubmitContent(ctx, account.ID, "request-one", &PublishRequest{Title: "后台发布", Content: "正文", Images: []string{"/tmp/image.png"}})
+	require.NoError(t, err)
 	require.NotEmpty(t, task.ID)
 	var execution context.Context
 	select {
@@ -121,9 +119,9 @@ func TestPublishTaskHTTPReturnsBeforeExecutionAndSurvivesRequestCancellation(t *
 	protection, err := server.accounts.store.LoadProtection(account.ID)
 	require.NoError(t, err)
 	require.Equal(t, task.ID, protection.ActiveTaskID)
-	unlock := taskHTTPRequest(t, router, newTaskHTTPRequest(http.MethodPut, "/api/v1/publish-protection", account.ID, "", fmt.Sprintf(`{"base_revision":%d,"uncertain":false,"last_published":""}`, protection.Revision)))
+	unlock := taskHTTPRequest(t, router, newTaskHTTPRequest(http.MethodPost, "/api/v1/accounts/"+account.ID+"/review-publication", account.ID, "", fmt.Sprintf(`{"revision":%d,"confirmed":true}`, protection.Revision)))
 	require.Equal(t, http.StatusConflict, unlock.Code)
-	require.Contains(t, unlock.Body.String(), "PUBLISH_TASK_ACTIVE")
+	require.Contains(t, unlock.Body.String(), "REVIEW_CHANGED")
 
 	close(finish)
 	completed := awaitTaskStatus(t, server.accounts.store, task.ID, accounts.TaskSucceeded)
@@ -353,9 +351,8 @@ func TestPublishVideoUsesAsyncTaskAndTaskEndpointsRequireAuthentication(t *testi
 		return json.RawMessage(`{"status":"发布完成"}`), nil
 	})
 	router := setupRoutes(server)
-	response := taskHTTPRequest(t, router, newTaskHTTPRequest(http.MethodPost, "/api/v1/publish_video", account.ID, "video", `{"title":"视频任务","content":"正文","video":"/tmp/video.mp4"}`))
-	require.Equal(t, http.StatusAccepted, response.Code, response.Body.String())
-	task := taskResponse(t, response)
+	task, err := server.tasks.SubmitVideo(context.Background(), account.ID, "video", &PublishVideoRequest{Title: "视频任务", Content: "正文", Video: "/tmp/video.mp4"})
+	require.NoError(t, err)
 	awaitTaskStatus(t, server.accounts.store, task.ID, accounts.TaskSucceeded)
 	request := httptest.NewRequest(http.MethodGet, "/api/v1/tasks/"+task.ID, nil)
 	unauthorized := taskHTTPRequest(t, router, request)
@@ -393,7 +390,7 @@ func TestPublishTextTaskNormalizesEmptyImagesAndBlocksDuplicate(t *testing.T) {
 	require.Equal(t, int32(1), calls.Load())
 }
 
-func TestPublishTaskHTTPValidatesPublicationType(t *testing.T) {
+func TestPublishTaskValidatesPublicationType(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
 		body   string
@@ -410,11 +407,14 @@ func TestPublishTaskHTTPValidatesPublicationType(t *testing.T) {
 			server, account := taskTestServer(t, func(context.Context, *accountRuntime, accounts.PublishTask) (json.RawMessage, error) {
 				return json.RawMessage(`{"status":"发布完成"}`), nil
 			})
-			response := taskHTTPRequest(t, setupRoutes(server), newTaskHTTPRequest(http.MethodPost, "/api/v1/publish", account.ID, "type-validation", tc.body))
-			require.Equal(t, tc.status, response.Code, response.Body.String())
+			var input PublishRequest
+			require.NoError(t, json.Unmarshal([]byte(tc.body), &input))
+			task, err := server.tasks.SubmitContent(context.Background(), account.ID, "type-validation", &input)
 			if tc.status == http.StatusAccepted {
-				awaitTaskStatus(t, server.accounts.store, taskResponse(t, response).ID, accounts.TaskSucceeded)
+				require.NoError(t, err)
+				awaitTaskStatus(t, server.accounts.store, task.ID, accounts.TaskSucceeded)
 			} else {
+				require.Error(t, err)
 				_, total, err := server.accounts.store.ListPublishTasks(context.Background(), 1, 20)
 				require.NoError(t, err)
 				require.Zero(t, total)
@@ -444,7 +444,7 @@ func TestPublishTaskReturnsManagedImageIDs(t *testing.T) {
 	require.NoError(t, err)
 	ownID := "0123456789abcdef0123456789abcdef.png"
 	otherID := "fedcba9876543210fedcba9876543210.jpg"
-	payload, err := json.Marshal(PublishRequest{
+	input := PublishRequest{
 		Title:   "带图任务",
 		Content: "正文",
 		Images: []string{
@@ -452,12 +452,9 @@ func TestPublishTaskReturnsManagedImageIDs(t *testing.T) {
 			filepath.Join(otherDir, otherID),
 			filepath.Join(t.TempDir(), "external.png"),
 		},
-	})
+	}
+	task, err := server.tasks.SubmitContent(context.Background(), account.ID, "image-ids", &input)
 	require.NoError(t, err)
-	created := taskHTTPRequest(t, router, newTaskHTTPRequest(http.MethodPost, "/api/v1/publish", account.ID, "image-ids", string(payload)))
-	require.Equal(t, http.StatusAccepted, created.Code, created.Body.String())
-	task := taskResponse(t, created)
-	require.Equal(t, []string{ownID}, task.ImageIDs)
 	awaitTaskStatus(t, server.accounts.store, task.ID, accounts.TaskSucceeded)
 
 	detail := taskHTTPRequest(t, router, newTaskHTTPRequest(http.MethodGet, "/api/v1/tasks/"+task.ID, account.ID, "", ""))

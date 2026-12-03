@@ -3,7 +3,6 @@ package main
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -182,16 +181,8 @@ func TestAccountHTTPSelectionAndImageOwnership(t *testing.T) {
 	require.Equal(t, http.StatusBadRequest, request("GET", "/api/v1/account/verify", "", nil).Code)
 	require.Equal(t, http.StatusBadRequest, request("GET", "/api/v1/account/verify", "../invalid", nil).Code)
 	require.Equal(t, http.StatusNotFound, request("GET", "/api/v1/account/verify", "00000000000000000000000000000000", nil).Code)
-	upload := request("POST", "/api/v1/images/upload", a.ID, uploadImageRequest(t, testPNG(t)))
-	require.Equal(t, http.StatusOK, upload.Code, upload.Body.String())
-	var payload struct {
-		Data struct {
-			Images []workbenchImage `json:"images"`
-		} `json:"data"`
-	}
-	require.NoError(t, json.Unmarshal(upload.Body.Bytes(), &payload))
-	require.Len(t, payload.Data.Images, 1)
-	image := payload.Data.Images[0]
+	image, err := saveAccountImage(testPNG(t), "计划配图", a.ID)
+	require.NoError(t, err)
 	require.Contains(t, image.Path, a.ID)
 	require.Equal(t, http.StatusOK, request("GET", image.URL, a.ID, nil).Code)
 	require.Equal(t, http.StatusNotFound, request("GET", image.URL, b.ID, nil).Code)

@@ -1,31 +1,20 @@
 import { useEffect, useRef, useState } from "react";
-import Workspace from "./Workspace.jsx";
+import Overview from "./Overview.jsx";
 import Settings from "./Settings.jsx";
 import Accounts from "./accounts/Accounts.jsx";
-import Tasks from "./Tasks.jsx";
 import Schedules from "./Schedules.jsx";
-import Prompts from "./Prompts.jsx";
-import { canStartLogin, isVerificationRequired, useAccount } from "./accounts/useAccount.js";
-import { useWorkbench } from "./useWorkbench.js";
+import { useSettings } from "./useSettings.js";
+import { useAccountContext } from "./useAccountContext.js";
 import logo from "./assets/logo-128.png";
 import { NotificationHost, ToastNotice } from "./notifications.jsx";
 
-const ACCOUNT_KEY = "hongshu-workbench.account.v1";
 const storageWarning = {
   message:
-    "浏览器本地存储不可用或空间不足。你仍可继续本次创作，但刷新可能丢失配置和草稿，请先复制重要内容。",
+    "浏览器本地存储不可用或空间不足。本次仍可继续使用，但重启后可能需要重新填写服务访问令牌。",
   type: "warning",
 };
 
-function savedAccount() {
-  try {
-    return localStorage.getItem(ACCOUNT_KEY) || "";
-  } catch {
-    return "";
-  }
-}
-
-const pages = { workspace: "工作台", tasks: "任务", schedules: "定时任务", prompts: "提示词", accounts: "账号", settings: "设置" };
+const pages = { workspace: "工作台", schedules: "定时计划", accounts: "账号", settings: "设置" };
 const currentPage = () =>
   Object.hasOwn(pages, location.hash.slice(1))
     ? location.hash.slice(1)
@@ -54,20 +43,10 @@ function NavIcon({ page }) {
           <circle cx="12" cy="8" r="4" />
           <path d="M4 21v-2a8 8 0 0 1 16 0v2" />
         </>
-      ) : page === "tasks" ? (
-        <>
-          <rect x="4" y="3" width="16" height="18" rx="2" />
-          <path d="m8 9 1 1 2-2M13 9h3M8 15h8" />
-        </>
       ) : page === "schedules" ? (
         <>
           <circle cx="12" cy="12" r="9" />
           <path d="M12 7v5l3 2" />
-        </>
-      ) : page === "prompts" ? (
-        <>
-          <path d="M6 3h9l4 4v14H6z" />
-          <path d="M15 3v5h4M9 12h6M9 16h6" />
         </>
       ) : (
         <>
@@ -82,345 +61,19 @@ function NavIcon({ page }) {
 }
 
 export default function App() {
+  const config = useSettings();
+  return <DesktopShell key={config.settings.token} config={config} />;
+}
+
+function DesktopShell({ config }) {
   const [page, setPage] = useState(currentPage);
-  const wb = useWorkbench();
-  const [accounts, setAccounts] = useState([]);
-  const [selectedId, setSelectedId] = useState(null);
-  const [legacyId, setLegacyId] = useState(null);
-  const [activeLogin, setActiveLogin] = useState(null);
-  const [listNotice, setListNotice] = useState({ message: "", type: "" });
-  const [managing, setManaging] = useState("");
-  const [loading, setLoading] = useState(true);
-  const [loginAfterSelect, setLoginAfterSelect] = useState(null);
-  const preferredId = useRef(savedAccount());
-  const listRequest = useRef(null);
-  const initialList = useRef(true);
-  const mutation = useRef(false);
-  const latest = useRef(null);
-  latest.current = { wb, selectedId };
-  const selectedAccount = accounts.find((item) => item.id === selectedId);
-  const account = useAccount({
-    api: wb.api,
-    active: page === "accounts",
-    busy: wb.busy || Boolean(managing),
-    context: wb.context,
-    summary: selectedAccount,
-    activeLogin,
-    onStatus: (data, scope) => {
-      if (latest.current.wb.context !== scope) return;
-      const verificationRequired = isVerificationRequired(data);
-      if (verificationRequired || data.is_logged_in || data.status === "not_logged_in") {
-        setAccounts((items) =>
-          items.map((item) =>
-            item.id === scope.accountId
-              ? {
-                  ...item,
-                  is_logged_in: verificationRequired
-                    ? item.is_logged_in
-                    : data.is_logged_in === true,
-                  verification_required: verificationRequired,
-                  nickname: data.username || item.nickname,
-                  user_id: data.user_id || item.user_id,
-                }
-              : item,
-          ),
-        );
-      }
-      reloadAccounts({ silent: true });
-    },
-    onLoginSession: (session, id) =>
-      setActiveLogin((previous) => {
-        if (!session) return previous?.account_id === id ? null : previous;
-        return previous?.account_id === session.account_id &&
-          previous?.session_id === session.session_id
-          ? previous
-          : session;
-      }),
-  });
-
-  function selectAccount(
-    id,
-    items = accounts,
-    legacy = legacyId,
-    { remember = true, discard = false } = {},
-  ) {
-    if (id === latest.current.selectedId && wb.context.accountId === id)
-      return true;
-    if (wb.busy || (id && !items.some((item) => item.id === id))) return false;
-    if (!wb.activateAccount(id, legacy, { discard })) {
-      setListNotice({
-        message:
-          "草稿未能保存，已保留当前账号。请复制重要内容或恢复本地存储后重试。",
-        type: "error",
-      });
-      return false;
-    }
-    account.invalidate();
-    setSelectedId(id);
-    if (id && remember) {
-      preferredId.current = id;
-      try {
-        localStorage.setItem(ACCOUNT_KEY, id);
-      } catch {
-        /* 选择仍在本页生效。 */
-      }
-    }
-    setListNotice({ message: "", type: "" });
-    return true;
-  }
-
-  async function reloadAccounts({ silent = false } = {}) {
-    listRequest.current?.abort();
-    if (document.hidden) {
-      listRequest.current = null;
-      setLoading(false);
-      return;
-    }
-    const controller = new AbortController();
-    listRequest.current = controller;
-    const token = latest.current.wb.settings.token;
-    const initial = initialList.current;
-    if (!silent || initial) setLoading(true);
-    try {
-      const data = await latest.current.wb.api("/accounts", {
-        signal: controller.signal,
-        token,
-      });
-      if (
-        listRequest.current !== controller ||
-        controller.signal.aborted ||
-        latest.current.wb.settings.token !== token
-      )
-        return;
-      initialList.current = false;
-      const items = Array.isArray(data?.accounts) ? data.accounts : [];
-      setAccounts(items);
-      setLegacyId(data.legacy_account_id || null);
-      setActiveLogin(data.active_login || null);
-      if (initial) {
-        const preferred = preferredId.current;
-        const next = preferred
-          ? items.find((item) => item.id === preferred)
-          : items.length === 1
-            ? items[0]
-            : null;
-        if (next) selectAccount(next.id, items, data.legacy_account_id);
-        else if (preferred)
-          setListNotice({
-            message: "上次选择的账号已不可用，请明确选择其他账号或添加账号。",
-            type: "warning",
-          });
-        else setListNotice({ message: "", type: "" });
-      } else if (
-        latest.current.selectedId &&
-        !items.some((item) => item.id === latest.current.selectedId)
-      ) {
-        if (selectAccount(null, items, data.legacy_account_id))
-          setListNotice({
-            message: "当前账号已被移除，请重新选择账号。",
-            type: "warning",
-          });
-      }
-    } catch (error) {
-      if (
-        listRequest.current === controller &&
-        !controller.signal.aborted &&
-        (!silent || initial)
-      )
-        setListNotice({ message: error.message, type: "error" });
-    } finally {
-      if (listRequest.current === controller) {
-        listRequest.current = null;
-        if (!controller.signal.aborted) setLoading(false);
-      }
-    }
-  }
-
-  useEffect(() => {
-    initialList.current = true;
-    setSelectedId(null);
-    setAccounts([]);
-    setActiveLogin(null);
-    setLoginAfterSelect(null);
-    account.invalidate();
-    reloadAccounts();
-    return () => listRequest.current?.abort();
-  }, [wb.settings.token]);
-
-  useEffect(() => {
-    let timer;
-    const suspend = () => {
-      window.clearInterval(timer);
-      listRequest.current?.abort();
-      listRequest.current = null;
-      setLoading(false);
-    };
-    const resume = () => {
-      window.clearInterval(timer);
-      if (document.hidden) return;
-      if (!mutation.current && !listRequest.current)
-        reloadAccounts({ silent: true });
-      if (page === "accounts") {
-        timer = window.setInterval(() => {
-          if (!document.hidden && !mutation.current && !listRequest.current)
-            reloadAccounts({ silent: true });
-        }, 60000);
-      }
-    };
-    const visibilityChanged = () => (document.hidden ? suspend() : resume());
-    if (page === "accounts" && !document.hidden) resume();
-    document.addEventListener("visibilitychange", visibilityChanged);
-    window.addEventListener("pagehide", suspend);
-    window.addEventListener("pageshow", resume);
-    return () => {
-      window.clearInterval(timer);
-      document.removeEventListener("visibilitychange", visibilityChanged);
-      window.removeEventListener("pagehide", suspend);
-      window.removeEventListener("pageshow", resume);
-    };
-  }, [page, wb.settings.token]);
-
-  useEffect(() => {
-    if (
-      loginAfterSelect &&
-      selectedId === loginAfterSelect &&
-      wb.context.accountId === selectedId &&
-      !managing
-    ) {
-      setLoginAfterSelect(null);
-      account.openLogin();
-    }
-  }, [loginAfterSelect, selectedId, wb.context, managing]);
-
-  async function manage(operation, action) {
-    if (latest.current.wb.busy || mutation.current) return false;
-    mutation.current = true;
-    listRequest.current?.abort();
-    listRequest.current = null;
-    setLoading(false);
-    setManaging(operation);
-    setListNotice({ message: "", type: "" });
-    const scope = latest.current.wb.context;
-    const token = latest.current.wb.settings.token;
-    const managementAPI = async (path, options) => {
-      const data = await wb.api(path, { ...options, token });
-      if (
-        latest.current.wb.context !== scope ||
-        latest.current.wb.settings.token !== token
-      )
-        throw new DOMException("账号上下文已变更", "AbortError");
-      return data;
-    };
-    try {
-      await action(managementAPI);
-      return true;
-    } catch (error) {
-      if (error.name !== "AbortError")
-        setListNotice({ message: error.message, type: "error" });
-      return false;
-    } finally {
-      mutation.current = false;
-      setManaging("");
-    }
-  }
-
-  const manager = {
-    accounts,
-    selectedId,
-    selectedAccount,
-    loading,
-    managing,
-    notice: listNotice,
-    activeLogin,
-    refresh: () => reloadAccounts(),
-    select: (id) => {
-      if (!mutation.current) selectAccount(id);
-    },
-    login: (id) => {
-      const item = accounts.find((item) => item.id === id);
-      const continuing =
-        activeLogin?.account_id === id ||
-        (selectedId === id &&
-          account.browserSession &&
-          (isVerificationRequired(item) || item?.is_logged_in !== true));
-      if (
-        !mutation.current &&
-        item &&
-        (continuing || canStartLogin(item)) &&
-        selectAccount(id)
-      )
-        setLoginAfterSelect(id);
-    },
-    create: (name) =>
-      manage("create", async (api) => {
-        if (!wb.flushDraft())
-          throw new Error("草稿未能保存，暂时无法切换账号。");
-        const data = await api("/accounts", { method: "POST", body: { name } });
-        const items = [...accounts, data.account];
-        setAccounts(items);
-        if (selectAccount(data.account.id, items))
-          setLoginAfterSelect(data.account.id);
-        setListNotice({ message: "账号已添加，请完成扫码登录。", type: "" });
-      }),
-    rename: (id, name) =>
-      manage("rename", async (api) => {
-        const data = await api(`/accounts/${encodeURIComponent(id)}`, {
-          method: "PATCH",
-          body: { name },
-        });
-        setAccounts((items) =>
-          items.map((item) => (item.id === id ? data.account : item)),
-        );
-        setListNotice({ message: "账号备注已更新。", type: "" });
-      }),
-    reset: (id) =>
-      manage("reset", async (api) => {
-        const data = await api(
-          `/accounts/${encodeURIComponent(id)}/reset-profile`,
-          { method: "POST" },
-        );
-        setAccounts((items) =>
-          items.map((item) => (item.id === id ? data.account : item)),
-        );
-        if (id === selectedId) account.invalidate();
-        await reloadAccounts({ silent: true });
-        setListNotice({
-          message: "浏览器数据已重置。账号身份、草稿和素材已保留，请重新登录。",
-          type: "",
-        });
-      }),
-    remove: (id) =>
-      manage("remove", async (api) => {
-        if (id === selectedId && !wb.flushDraft())
-          throw new Error("草稿未能保存，账号尚未移除。");
-        await api(`/accounts/${encodeURIComponent(id)}`, { method: "DELETE" });
-        if (id === selectedId)
-          selectAccount(null, accounts, legacyId, { discard: true });
-        setAccounts((items) => items.filter((item) => item.id !== id));
-        try {
-          localStorage.removeItem(`hongshu-workbench.draft.v1:${id}`);
-          localStorage.removeItem(`hongshu-workbench.publish.v1:${id}`);
-        } catch {
-          throw new Error(
-            "账号已移除，但本浏览器草稿未能清理，请在浏览器设置中清除此站点的数据。",
-          );
-        }
-        setListNotice({
-          message:
-            "账号及其浏览器数据、下载文件、托管图片和本浏览器草稿已移除。",
-          type: "",
-        });
-      }),
-  };
-  const uiBusy = wb.busy || Boolean(managing);
-  const needsAccount =
-    !loading && accounts.length === 0 && listNotice.type !== "error";
+  const [createRequest, setCreateRequest] = useState(0);
+  const { api, settings: { token } } = config;
+  const { account, manager } = useAccountContext({ api, token, active: page === "accounts", busy: config.busy });
+  const { accounts, selectedAccount } = manager;
+  const uiBusy = config.busy || Boolean(manager.managing);
   const route = useRef(null);
-  route.current = {
-    page,
-    busy: uiBusy,
-    closeWorkspaceDialogs: wb.closeWorkspaceDialogs,
-  };
+  route.current = { page, busy: uiBusy };
   const previousPage = useRef(page);
 
   useEffect(() => {
@@ -430,9 +83,10 @@ export default function App() {
         return;
       }
       const next = currentPage();
-      if (next !== "workspace") route.current.closeWorkspaceDialogs();
+      if (location.hash !== `#${next}`) history.replaceState(null, "", `#${next}`);
       setPage(next);
     }
+    onHashChange();
     window.addEventListener("hashchange", onHashChange);
     return () => window.removeEventListener("hashchange", onHashChange);
   }, []);
@@ -450,6 +104,12 @@ export default function App() {
 
   function navigate(next) {
     if (!uiBusy) location.hash = next;
+  }
+
+  function createSchedule() {
+    if (uiBusy) return;
+    setCreateRequest((value) => value + 1);
+    navigate("schedules");
   }
 
   return (
@@ -507,65 +167,17 @@ export default function App() {
               ? `当前账号 · ${selectedAccount.name}${selectedAccount.nickname ? ` / ${selectedAccount.nickname}` : ""}`
               : "尚未选择账号"}
           </span>
-          <span id="save-status" className="save-status" role="status">
-            {wb.saveStatus}
-          </span>
         </div>
       </header>
       <main className="workspace">
-        <ToastNotice active={!wb.persistenceAvailable} notice={storageWarning} />
+        <ToastNotice active={!config.persistenceAvailable} notice={storageWarning} />
         <section
           className="page-view"
           data-view="workspace"
-          aria-labelledby="workspace-title"
+          aria-label="工作台"
           hidden={page !== "workspace"}
         >
-          {selectedId ? (
-            <Workspace
-              workbench={wb}
-              account={account}
-              selectedAccount={selectedAccount}
-              openSettings={() => navigate("settings")}
-            />
-          ) : (
-            <section className="card">
-              <p className="eyebrow">连接你的创作身份</p>
-              <h1 id="workspace-title" tabIndex={-1}>
-                {needsAccount ? "请先添加账号" : "请选择创作账号"}
-              </h1>
-              <p className="muted">
-                {needsAccount
-                  ? "添加小红书账号并完成扫码登录后，即可开始创作。"
-                  : "每个账号拥有独立草稿和发布记录。选择账号后即可继续创作，模型设置和服务访问令牌共用。"}
-              </p>
-              <div className="button-group">
-                <button
-                  className="button primary"
-                  disabled={uiBusy}
-                  onClick={() => navigate("accounts")}
-                >
-                  {needsAccount ? "添加账号" : "前往账号页"}
-                </button>
-                {!needsAccount && (
-                  <button
-                    className="button"
-                    disabled={uiBusy}
-                    onClick={() => navigate("settings")}
-                  >
-                    打开设置
-                  </button>
-                )}
-              </div>
-            </section>
-          )}
-        </section>
-        <section
-          className="page-view"
-          data-view="tasks"
-          aria-labelledby="tasks-title"
-          hidden={page !== "tasks"}
-        >
-          <Tasks api={wb.api} token={wb.settings.token} active={page === "tasks"} />
+          <Overview api={api} token={token} active={page === "workspace"} onCreate={createSchedule} />
         </section>
         <section
           className="page-view"
@@ -573,15 +185,7 @@ export default function App() {
           aria-labelledby="schedules-title"
           hidden={page !== "schedules"}
         >
-          <Schedules api={wb.api} token={wb.settings.token} active={page === "schedules"} accounts={accounts} />
-        </section>
-        <section
-          className="page-view"
-          data-view="prompts"
-          aria-labelledby="prompts-title"
-          hidden={page !== "prompts"}
-        >
-          <Prompts api={wb.api} token={wb.settings.token} active={page === "prompts"} />
+          <Schedules api={api} token={token} active={page === "schedules"} accounts={accounts} createRequest={createRequest} />
         </section>
         <section
           className="page-view"
@@ -589,7 +193,7 @@ export default function App() {
           aria-labelledby="accounts-title"
           hidden={page !== "accounts"}
         >
-          <Accounts account={account} manager={manager} busy={wb.busy} />
+          <Accounts account={account} manager={manager} busy={config.busy} />
         </section>
         <section
           className="page-view settings-page"
@@ -597,7 +201,7 @@ export default function App() {
           aria-labelledby="settings-title"
           hidden={page !== "settings"}
         >
-          <Settings workbench={wb} active={page === "settings"} />
+          <Settings config={config} active={page === "settings"} />
         </section>
       </main>
       <NotificationHost />

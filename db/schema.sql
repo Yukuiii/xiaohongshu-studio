@@ -195,3 +195,10 @@ CREATE TABLE IF NOT EXISTS prompt_templates (
   content TEXT NOT NULL CHECK (length(trim(content)) > 0),
   updated_at INTEGER NOT NULL
 );
+
+-- schema version 8
+-- 原地合并计划提示词，保留外键、执行快照及发布关联。
+ALTER TABLE scheduled_jobs RENAME COLUMN keyword TO prompt;
+UPDATE scheduled_jobs SET prompt = prompt || char(10, 10) || instructions
+  WHERE trim(instructions, char(9, 10, 11, 12, 13, 32)) <> '';
+ALTER TABLE scheduled_jobs DROP COLUMN instructions;

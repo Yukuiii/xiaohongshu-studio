@@ -23,7 +23,7 @@ func scheduleTestTime(value string) time.Time {
 
 func scheduleTestInput(accountID string) ScheduledJobInput {
 	return ScheduledJobInput{
-		Name: "自动创作", AccountID: accountID, Keyword: "咖啡",
+		Name: "自动创作", AccountID: accountID, Prompt: "咖啡",
 		Cron: "* * * * *", Timezone: "Asia/Shanghai", Enabled: true,
 	}
 }
@@ -77,39 +77,42 @@ func TestScheduledJobValidationAndIdentity(t *testing.T) {
 	_, err := s.CreateScheduledJob(ctx, input, now)
 	require.ErrorIs(t, err, ErrInvalid)
 	input.Enabled = false
+	input.Name = ""
+	input.Prompt = "咖啡\r\n写一篇手冲教程。"
 	input.Cron = "  0   9 * * *  "
 	job, err := s.CreateScheduledJob(ctx, input, now)
 	require.NoError(t, err)
 	require.Nil(t, job.NextRunAt)
 	require.Empty(t, job.UserID)
-	require.Equal(t, "咖啡", job.Keyword)
-	require.Empty(t, job.Instructions)
+	require.Equal(t, "咖啡", job.Name)
+	require.Equal(t, input.Prompt, job.Prompt)
 	require.Equal(t, "0 9 * * *", job.Cron)
 
 	require.NoError(t, s.BindIdentity(a.ID, "bound-user", "创作者"))
 	require.NoError(t, s.SetLoginStatus(a.ID, false))
 	input.Enabled = true
-	input.Instructions = "  面向新手，语气自然。\n不包含报价。  "
+	input.Prompt = "  面向新手，语气自然。\n不包含报价。  "
 	job, err = s.UpdateScheduledJob(ctx, job.ID, input, now)
 	require.NoError(t, err, "启用只要求已绑定身份，不要求当前登录")
 	require.Equal(t, "bound-user", job.UserID)
 	require.Equal(t, scheduleTestTime("2026-01-01T01:00:00Z"), *job.NextRunAt)
 	require.Equal(t, "image", job.PublicationType)
-	require.Equal(t, "面向新手，语气自然。\n不包含报价。", job.Instructions)
+	require.Equal(t, "面向新手，语气自然。\n不包含报价。", job.Prompt)
 	encoded, err := json.Marshal(job)
 	require.NoError(t, err)
 	require.NotContains(t, string(encoded), "user_id")
 	require.NotContains(t, string(encoded), "bound-user")
-	for _, field := range []string{"topic", "reference_count"} {
+	for _, field := range []string{"topic", "reference_count", "keyword", "instructions"} {
 		require.NotContains(t, string(encoded), `"`+field+`"`)
 	}
 
 	for _, mutate := range []func(*ScheduledJobInput){
 		func(value *ScheduledJobInput) { value.Name = " " },
-		func(value *ScheduledJobInput) { value.Keyword = " " },
+		func(value *ScheduledJobInput) { value.Name = strings.Repeat("名", 201) },
+		func(value *ScheduledJobInput) { value.Prompt = " " },
 		func(value *ScheduledJobInput) { value.PublicationType = "video" },
-		func(value *ScheduledJobInput) { value.Keyword = string([]byte{0xff}) },
-		func(value *ScheduledJobInput) { value.Instructions = string([]byte{0xff}) },
+		func(value *ScheduledJobInput) { value.Prompt = string([]byte{0xff}) },
+		func(value *ScheduledJobInput) { value.Prompt = strings.Repeat("长", 8193) },
 		func(value *ScheduledJobInput) { value.Timezone = "Local" },
 	} {
 		invalid := input
@@ -124,12 +127,14 @@ func TestScheduledJobValidationAndIdentity(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, s.BindIdentity(other.ID, "other-user", "另一个身份"))
 	input.AccountID = other.ID
-	input.Instructions = ""
+	input.Name = ""
+	input.Prompt = strings.Repeat("文", 8192)
 	job, err = s.UpdateScheduledJob(ctx, job.ID, input, now)
 	require.NoError(t, err)
 	require.Equal(t, "other-user", job.UserID)
 	require.Equal(t, other.Name, job.AccountName)
-	require.Empty(t, job.Instructions, "创作要求可以清空")
+	require.Equal(t, strings.Repeat("文", 24), job.Name)
+	require.Equal(t, input.Prompt, job.Prompt)
 	_, err = s.UpdateScheduledJob(ctx, strings.Repeat("a", 32), input, now)
 	require.ErrorIs(t, err, ErrScheduleNotFound)
 }
@@ -177,7 +182,7 @@ func TestClaimDueSchedulesSerializesAccountsAndOccurrences(t *testing.T) {
 	for _, run := range claimed {
 		require.Equal(t, "composing", run.Stage)
 		require.JSONEq(t, `[]`, string(run.Sources))
-		require.Equal(t, "咖啡", run.Snapshot.Keyword)
+		require.Equal(t, "咖啡", run.Snapshot.Prompt)
 	}
 	var total, skipped int
 	require.NoError(t, s.db.QueryRow(`SELECT count(*), sum(status = 'skipped') FROM schedule_runs`).Scan(&total, &skipped))
@@ -254,10 +259,9 @@ func TestScheduleSnapshotDraftAndRestart(t *testing.T) {
 		ImagePrompt:   "手冲咖啡配图", Images: []string{"managed-image"},
 	}
 	require.NoError(t, s.UpdateScheduleRun(ctx, run.ID, progress))
-	_, err = s.db.Exec(`UPDATE schedule_runs SET snapshot = json_set(snapshot, '$.topic', '旧选题', '$.instructions', '旧要求', '$.reference_count', 5) WHERE id = ?`, run.ID)
+	_, err = s.db.Exec(`UPDATE schedule_runs SET snapshot = json_set(json_remove(snapshot, '$.prompt'), '$.keyword', '咖啡', '$.topic', '旧选题', '$.instructions', '旧要求', '$.reference_count', 5) WHERE id = ?`, run.ID)
 	require.NoError(t, err)
-	input.Keyword = "后续关键词"
-	input.Instructions = "后续创作要求"
+	input.Prompt = "后续创作要求"
 	input.Enabled = false
 	_, err = s.UpdateScheduledJob(ctx, job.ID, input, now.Add(2*time.Minute))
 	require.NoError(t, err)
@@ -276,8 +280,7 @@ func TestScheduleSnapshotDraftAndRestart(t *testing.T) {
 	recovered := unfinished[0]
 	require.Equal(t, "publishing", recovered.Status)
 	require.Equal(t, "schedule-user", recovered.Snapshot.UserID)
-	require.Equal(t, "咖啡", recovered.Snapshot.Keyword)
-	require.Equal(t, "旧要求", recovered.Snapshot.Instructions)
+	require.Equal(t, "咖啡\n\n旧要求", recovered.Snapshot.Prompt)
 	require.Equal(t, progress.Content, recovered.Content)
 	require.Equal(t, progress.Images, recovered.Images)
 	require.Equal(t, progress.ImagePrompt, recovered.ImagePrompt)
@@ -286,7 +289,7 @@ func TestScheduleSnapshotDraftAndRestart(t *testing.T) {
 	require.NoError(t, err)
 	require.NotContains(t, string(encoded), "user_id")
 	require.NotContains(t, string(encoded), "schedule-user")
-	for _, field := range []string{"topic", "reference_count"} {
+	for _, field := range []string{"topic", "reference_count", "keyword", "instructions"} {
 		require.NotContains(t, string(encoded), `"`+field+`"`)
 	}
 
@@ -524,8 +527,7 @@ func TestScheduleRetryIdempotencyAndCurrentConfiguration(t *testing.T) {
 	require.Empty(t, summary.ActiveRunID)
 	input.Enabled = false
 	input.PublicationType = "long_text"
-	input.Keyword = "重试的新关键词"
-	input.Instructions = "使用本次修改的创作要求"
+	input.Prompt = "使用本次修改的创作要求"
 	paused, err := s.UpdateScheduledJob(ctx, job.ID, input, source.StartedAt)
 	require.NoError(t, err)
 	require.Nil(t, paused.NextRunAt)
@@ -563,8 +565,7 @@ func TestScheduleRetryIdempotencyAndCurrentConfiguration(t *testing.T) {
 	require.Equal(t, source.ID, retry.RetryOfID)
 	require.Equal(t, source.ScheduledAt, retry.ScheduledAt, "重试不占用普通时点的唯一索引")
 	require.Equal(t, "long_text", retry.Snapshot.PublicationType)
-	require.Equal(t, "重试的新关键词", retry.Snapshot.Keyword)
-	require.Equal(t, input.Instructions, retry.Snapshot.Instructions)
+	require.Equal(t, input.Prompt, retry.Snapshot.Prompt)
 	require.Equal(t, "composing", retry.Stage)
 	require.JSONEq(t, `[]`, string(retry.Sources))
 	require.False(t, retry.Snapshot.Enabled)
@@ -753,6 +754,7 @@ func TestScheduleRetryRollbackAndRestart(t *testing.T) {
 	require.Equal(t, retry.ID, replayed.ID)
 	require.Equal(t, "schedule-user", replayed.Snapshot.UserID)
 	require.Equal(t, "image", replayed.Snapshot.PublicationType)
+	require.Equal(t, retry.Snapshot.Prompt, replayed.Snapshot.Prompt)
 	_, total, err = reopened.ListScheduleRuns(ctx, job.ID, 1, 20)
 	require.NoError(t, err)
 	require.Equal(t, 2, total)

@@ -1,0 +1,122 @@
+.overview-page {
+  max-width: 940px;
+  margin: 0 auto;
+  width: 100%;
+  padding: clamp(16px, 3vw, 44px) 0;
+}
+.overview-heading,
+.overview-review > div {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+}
+.overview-heading h1 {
+  margin: 0;
+  font-size: clamp(28px, 3vw, 42px);
+  letter-spacing: -0.045em;
+}
+.overview-heading p {
+  margin: 0.5em 0;
+}
+.overview-page h2 {
+  font-size: 1.2rem;
+  margin: 0 0 16px;
+}
+.overview-welcome,
+.overview-review {
+  padding: 24px;
+  margin: 24px 0;
+  border-radius: var(--radius-md);
+  background: var(--paper-subtle);
+}
+.overview-review {
+  background: var(--amber-soft);
+  border-inline-start: 3px solid var(--amber);
+}
+.overview-review > div + div {
+  margin-top: 8px;
+}
+.overview-totals {
+  margin: 28px 0;
+  display: flex;
+  gap: clamp(36px, 10vw, 110px);
+}
+.overview-totals dt,
+.overview-upcoming time,
+.overview-records time,
+.overview-records small,
+.overview-upcoming span {
+  color: var(--muted);
+  font-size: 0.875rem;
+}
+.overview-totals dd {
+  margin: 4px 0 0;
+  font-size: 2.3rem;
+  letter-spacing: -0.04em;
+  font-variant-numeric: tabular-nums;
+}
+.overview-totals dd small {
+  font-size: 0.85rem;
+  margin-inline-start: 5px;
+  color: var(--muted);
+}
+.overview-section {
+  padding: 24px 0 12px;
+  border-top: 1px solid var(--line);
+}
+.overview-upcoming,
+.overview-records {
+  padding: 0;
+  margin: 0;
+  list-style: none;
+}
+.overview-upcoming li,
+.overview-records button {
+  width: 100%;
+  display: grid;
+  align-items: center;
+  gap: 16px;
+  text-align: left;
+  border: 0;
+  background: transparent;
+  color: var(--ink);
+  font: inherit;
+}
+.overview-upcoming li {
+  grid-template-columns: 115px 1fr auto;
+  padding: 10px 0;
+}
+.overview-records button {
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  padding: 14px 8px;
+  cursor: pointer;
+  border-radius: 8px;
+}
+.overview-records button:hover,
+.overview-records button:focus-visible {
+  background: var(--paper-subtle);
+}
+.overview-records strong,
+.overview-records small {
+  display: block;
+  overflow-wrap: anywhere;
+}
+.overview-records small {
+  margin-top: 4px;
+}
+.overview-preview {
+  width: min(500px, 95vw);
+}
+@media (max-width: 700px) {
+  .overview-records button {
+    grid-template-columns: 1fr auto;
+  }
+  .overview-records time {
+    grid-column: 1/-1;
+  }
+  .overview-upcoming li {
+    grid-template-columns: 1fr;
+    gap: 2px;
+  }
+}

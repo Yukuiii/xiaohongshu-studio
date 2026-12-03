@@ -6,13 +6,10 @@ import (
 	"fmt"
 	"net/http"
 	"os"
-	"strings"
 	"sync"
 	"time"
-	"unicode/utf8"
 
 	"github.com/Yukuiii/xiaohongshu-studio/accounts"
-	"github.com/Yukuiii/xiaohongshu-studio/pkg/xhsutil"
 	"github.com/sirupsen/logrus"
 )
 
@@ -239,45 +236,28 @@ func (m *ScheduleManager) createPublication(ctx context.Context, run *accounts.S
 	if err := store.UpdateScheduleRun(ctx, run.ID, runProgress(*run, "composing")); err != nil {
 		return err
 	}
-	recentNotes, err := store.RecentPublishedNotes(ctx, run.AccountID)
-	if err != nil {
-		return fmt.Errorf("读取近期发布内容失败: %w", err)
+	draft, generationErr := m.server.composeScheduleDraft(ctx, cfg, run.AccountID, job.Prompt, job.PublicationType)
+	if draft.Title != "" {
+		run.Title, run.Content, run.Tags = draft.Title, draft.Content, draft.Tags
+		run.ImagePrompt = draft.ImagePrompt
+		if err := store.UpdateScheduleRun(ctx, run.ID, runProgress(*run, "composing")); err != nil {
+			return err
+		}
+		if generationErr != nil {
+			return fmt.Errorf("%w，已保留稿件，本次未发布", generationErr)
+		}
 	}
-	draft, err := composeKeywordDraft(ctx, cfg, job.Keyword, job.Instructions, job.PublicationType, recentNotes, m.server.promptTemplates())
-	if err != nil {
-		return fmt.Errorf("生成笔记失败: %w", err)
-	}
-	run.Title, run.Content, run.Tags = draft.Title, draft.Content, draft.Tags
-	run.ImagePrompt = draft.ImagePrompt
-	if err := store.UpdateScheduleRun(ctx, run.ID, runProgress(*run, "composing")); err != nil {
-		return err
-	}
-	if xhsutil.CalcTitleLength(draft.Title) > 20 {
-		return errors.New("生成的标题超过 20 字，已保留稿件，本次未发布")
-	}
-	contentLength := utf8.RuneCountInString(draft.Content)
-	for _, tag := range draft.Tags {
-		contentLength += utf8.RuneCountInString(strings.TrimPrefix(tag, "#")) + 2
-	}
-	contentLimit := 1000
-	if job.PublicationType == "long_text" {
-		contentLimit = 10000
-	}
-	if contentLength > contentLimit {
-		return fmt.Errorf("生成的正文与话题超过 %d 字，已保留稿件，本次未发布", contentLimit)
+	if generationErr != nil {
+		return generationErr
 	}
 	var imagePaths []string
 	if job.PublicationType != "long_text" {
 		if err := store.UpdateScheduleRun(ctx, run.ID, runProgress(*run, "imaging")); err != nil {
 			return err
 		}
-		prompt, err := renderPrompt(imagePromptTemplate, map[string]string{"title": draft.Title, "content": draft.Content, "image_prompt": draft.ImagePrompt})
+		data, err := generateScheduleImage(ctx, imageConfig, draft)
 		if err != nil {
 			return err
-		}
-		data, err := newLLMClient().generateImage(ctx, imageConfig, prompt)
-		if err != nil {
-			return fmt.Errorf("生成配图失败: %w", err)
 		}
 		image, err := saveAccountImage(data, "定时任务配图", run.AccountID)
 		if err != nil {

@@ -10,7 +10,6 @@ import (
 	_ "image/gif"
 	_ "image/jpeg"
 	_ "image/png"
-	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -122,58 +121,6 @@ func saveAccountImage(data []byte, name, accountID string) (workbenchImage, erro
 	return workbenchImage{ID: id, Name: filepath.Base(strings.ReplaceAll(name, "\\", "/")), Path: path, URL: "/api/v1/images/" + id}, nil
 }
 
-func (s *AppServer) uploadImagesHandler(c *gin.Context) {
-	// 额外空间只供 multipart 边界与表单头使用，每张图片另行限制。
-	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 9*maxImageBytes+(1<<20))
-	if err := c.Request.ParseMultipartForm(1 << 20); err != nil {
-		if c.Request.MultipartForm != nil {
-			c.Request.MultipartForm.RemoveAll()
-		}
-		respondError(c, http.StatusBadRequest, "INVALID_UPLOAD", "上传格式错误或总大小超出限制", nil)
-		return
-	}
-	defer c.Request.MultipartForm.RemoveAll()
-	files := c.Request.MultipartForm.File["files"]
-	if len(files) < 1 || len(files) > 9 || len(c.Request.MultipartForm.File) != 1 {
-		respondError(c, http.StatusBadRequest, "INVALID_UPLOAD", "请选择 1 至 9 张图片", nil)
-		return
-	}
-	images := make([]workbenchImage, 0, len(files))
-	committed := false
-	defer func() {
-		if !committed {
-			for _, image := range images {
-				os.Remove(image.Path)
-			}
-		}
-	}()
-	for _, header := range files {
-		if header.Size > maxImageBytes {
-			respondError(c, http.StatusBadRequest, "INVALID_IMAGE", "每张图片不能超过 10MiB", nil)
-			return
-		}
-		file, err := header.Open()
-		if err != nil {
-			respondError(c, http.StatusBadRequest, "INVALID_IMAGE", "无法读取上传图片", nil)
-			return
-		}
-		data, readErr := io.ReadAll(io.LimitReader(file, maxImageBytes+1))
-		file.Close()
-		if readErr != nil {
-			respondError(c, http.StatusBadRequest, "INVALID_IMAGE", "无法读取上传图片", nil)
-			return
-		}
-		image, err := saveAccountImage(data, header.Filename, requestAccountID(c))
-		if err != nil {
-			respondError(c, http.StatusBadRequest, "INVALID_IMAGE", err.Error(), nil)
-			return
-		}
-		images = append(images, image)
-	}
-	committed = true
-	respondSuccess(c, gin.H{"images": images}, "图片已上传")
-}
-
 func (s *AppServer) getImageHandler(c *gin.Context) {
 	id := c.Param("id")
 	if !workbenchImageID.MatchString(id) {
@@ -188,13 +135,13 @@ func (s *AppServer) getImageHandler(c *gin.Context) {
 	// OpenRoot 同时阻止符号链接逃逸到图片目录以外。
 	root, err := os.OpenRoot(dir)
 	if err != nil {
-		respondError(c, http.StatusNotFound, "IMAGE_NOT_FOUND", "图片不存在，请重新上传", nil)
+		respondError(c, http.StatusNotFound, "IMAGE_NOT_FOUND", "本机未找到这张历史配图", nil)
 		return
 	}
 	defer root.Close()
 	file, err := root.Open(id)
 	if err != nil {
-		respondError(c, http.StatusNotFound, "IMAGE_NOT_FOUND", "图片不存在，请重新上传", nil)
+		respondError(c, http.StatusNotFound, "IMAGE_NOT_FOUND", "本机未找到这张历史配图", nil)
 		return
 	}
 	defer file.Close()

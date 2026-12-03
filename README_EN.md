@@ -4,11 +4,11 @@
 
 [中文](./README.md) · [Desktop development](./desktop/README.md) · [Windows guide](./docs/windows_guide.md) · [Contributing](./CONTRIBUTING.md)
 
-A desktop application for creating Xiaohongshu posts, supporting **macOS Apple Silicon (ARM64)** and **Windows x64**. Research topics, select references, draft with AI, add images, and confirm publication in one application. Each account has separate sign-in data, browser storage, and drafts. The interface is in Chinese.
+A desktop application for creating Xiaohongshu posts, supporting **macOS Apple Silicon (ARM64)** and **Windows x64**. Give each content plan one prompt, an account and a schedule. The workspace shows upcoming publications and the outcomes of previous runs. The interface is in Chinese.
 
 The current source maintains only the desktop application, not a standalone website or container deployment. Tauri hosts the React interface and manages a local Go sidecar. The sidecar listens only on loopback and cannot be launched as a standalone service. Historical releases retain their original delivery formats.
 
-![Xiaohongshu Studio workspace](./docs/screenshots/react-workspace.png)
+![Content plan and read-only sample preview, using local demonstration data](./docs/screenshots/schedule-trial.png)
 
 ## Install and update
 
@@ -21,37 +21,21 @@ Installers include the Go backend and Chromium; users do not need Go, Node.js, o
 
 The application checks for stable updates at startup and every six hours. Settings → Application update also supports manual checking, downloading, and installation. Downloads are checked against the release size and SHA-256. Installation waits for publication and scheduled work to finish and preserves the existing application data directory.
 
-## Features
+## Create your first plan
 
-- Search posts, read complete bodies, and select 1–5 references.
-- Generate and edit titles, text, tags, and image descriptions using your own OpenAI-compatible model, or write manually.
-- Customize manual and scheduled writing prompts; the image prompt remains built in.
-- Upload local pictures or generate images with a separately configured model.
-- Manage multiple accounts with isolated, persistent Chromium profiles.
-- Review and confirm publication, then track the background task without freezing the editor.
-- View publication history across accounts and open or copy published note links.
-- Schedule keyword-driven creation using daily, weekly, monthly, or Cron rules, with one generated image or native long-form text cards.
+1. Configure a text model supporting the OpenAI **Responses API** in Settings. Samples and scheduled writing both call `POST /responses` with `stream: true`. Only a completed event stream is used; interrupted drafts are not published and there is no fallback to Chat Completions. Enter the provider's base URL (including `/v1` if required) or the full Responses endpoint. Image generation still uses `POST /images/generations`.
+2. To try a sample you do not need to add or select an account. Without one, the sample uses no account history. Select an account to save a plan; sign in and bind its identity before enabling automatic publication.
+3. Choose **Create plan** from the workspace. Describe what to write each time in a single prompt, including any audience, tone, and style preferences. No separate keywords or template variables are needed. The name is optional.
+4. Select the account, format, schedule, and time zone. **Try a sample** uses the configured models and shows a read-only note preview; image posts generate one cover and long-form posts preview text. It does not save a plan, enqueue a task, or publish anything.
+5. Check the next execution time and save as paused or **save and enable**. Each scheduled execution generates a fresh note, not the sample shown in the preview.
 
-## First use
-
-1. Open Settings and enter the text model's URL, API key, and model name. Include the provider's version path, such as `https://api.openai.com/v1`; `/v1` is not appended automatically.
-2. Add an account and open its sign-in window. Scan the QR code in the local Chromium window and complete phone confirmation and security checks.
-3. Enter a topic and keywords in Workspace, search, and choose references.
-4. Add writing instructions, generate a draft, and edit the title, body, and tags; manual writing is also supported.
-5. Upload pictures or generate images, then check the cover and ordering. Generation requires an `images/generations` endpoint; uploading does not require an image model.
-6. Review the selected account, content, and visibility, explicitly confirm publication, then track its result under Tasks.
-
-Selected reference bodies are sent to the configured text model. Saved API keys are not returned to the interface; leaving the key empty retains it for the same provider URL. A changed URL requires a new key.
-
-Image posts allow a title of 20 counted characters (English letters and digits count as half), a body and tags of up to 1,000 characters, and 1–9 JPEG, PNG, WebP, or GIF images of up to 10 MiB each.
-
-The interface takes visual cues from [Muse](https://muse.ai/), follows the system's light/dark appearance, and centers task, schedule, prompt, and settings pages. Select menus support keyboard interaction.
+The workspace shows successful publications over the past seven days, active and upcoming plans, outcomes requiring verification, and paginated publication history. These are local execution statistics, not views or likes. Both samples and history use the same read-only phone preview. There is no manual editor or publish-now action.
 
 ## Accounts and sign-in
 
 Each account persists a complete Chromium profile, including Cookies, localStorage, IndexedDB, Service Workers, and settings, with a fixed seed and a separate download directory. Browsers start on demand, are reused, and close after ten idle minutes while retaining data. Browser work is serialized per account; different accounts operate independently.
 
-Account lists display cached checks. Background checks run at startup and every ten minutes, skip busy accounts and active sign-ins, and do not interpret network errors as sign-out. Refresh status checks immediately. Search and publication still verify the real identity.
+Account lists display cached checks. Background checks run at startup and every ten minutes, skip busy accounts and active sign-ins, and do not interpret network errors as sign-out. Refresh status checks immediately. Publication still verifies the real identity.
 
 Sign-in uses a local browser window only. Opening or ending that window continues while the application is minimized or loses focus; progress polling resumes in the foreground. Dismissing the in-app prompt does not end the browser session. Use End sign-in window to end it explicitly; incomplete sessions expire after twenty minutes.
 
@@ -59,21 +43,21 @@ Signing in again uses a candidate profile and activates it only after checking t
 
 ## Network proxy
 
-At startup, the desktop app reads the current user's manual macOS or Windows proxy settings. The Xiaohongshu browser, identity checks, background checks, and reference-body requests share the same proxy and bypass rules. `XHS_PROXY` explicitly overrides the system settings. A failed proxy does not trigger a direct fallback. PAC, auto-discovery, and proxies requiring credentials are not supported; see [advanced network configuration](./desktop/README.md#高级环境配置).
+At startup, the desktop app reads the current user's manual macOS or Windows proxy settings. The Xiaohongshu browser, identity checks, background checks share the same proxy and bypass rules. `XHS_PROXY` explicitly overrides the system settings. A failed proxy does not trigger a direct fallback. PAC, auto-discovery, and proxies requiring credentials are not supported; see [advanced network configuration](./desktop/README.md#高级环境配置).
 
 After changing system settings, quit completely from the tray and reopen the application; closing its window does not reload the proxy. The proxy client can still route Xiaohongshu through DIRECT, so using a proxy does not guarantee a particular node's exit IP.
 
 ## Publication and schedules
 
-Each account accepts one unfinished publication task. Accepted tasks use the submitted snapshot, unaffected by subsequent draft edits. Queued tasks resume after restart. Interrupted running tasks become uncertain and are never automatically resubmitted.
+Each account accepts one unfinished publication task. Accepted tasks use the submitted snapshot, unaffected by subsequent plan edits. Queued tasks resume after restart. Interrupted running tasks become uncertain and are never automatically resubmitted.
 
 **Check Xiaohongshu before clearing an uncertain publication's protection.** Missing note links do not turn confirmed publication into failure or trigger another publication.
 
-Scheduled writing uses the keyword, optional instructions, and the bound identity's five most recent successful titles and bodies to avoid repetition. It does not search external reference posts, and history is not treated as verified factual evidence. Image posts generate one picture; native long-form posts lay out the full text into cards without an image model. Long-form text allows 10,000 characters; titles retain the 20-character limit.
+Scheduled writing uses the plan’s own prompt and the bound identity's five most recent successful titles and bodies to avoid repetition. It does not search external reference posts, and history is not treated as verified factual evidence. Image posts generate one picture; native long-form posts lay out the full text into cards without an image model. Long-form text allows 10,000 characters; titles retain the 20-character limit.
 
 Enabling a schedule authorizes automatic publication without reviewing each run. **Keep the application running**, either minimized or in the tray. Quitting stops execution; missed times are not replayed. Busy occurrences are recorded as skipped. Only the latest failed or skipped execution may be retried, never a successful or uncertain publication.
 
-Built-in prompts are embedded from [`prompt/`](./prompt/). Overrides are stored in local SQLite and apply to the next composition. Keep the listed `{{variables}}`; Reset restores the built-in template. Changing source templates requires rebuilding the application.
+Upgrading combines the previous keyword and non-empty instructions into one prompt per plan. Schedule times, account bindings, enabled states, and history are retained. Archived manual drafts and global templates are not deleted or used for new content; move any custom global writing style into the desired plans and try a sample. Back up the application data before upgrading.
 
 ## Storage and backups
 

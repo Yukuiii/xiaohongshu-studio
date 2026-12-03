@@ -37,23 +37,6 @@ const B = {
   is_logged_in: false,
   login_checked_at: null,
 };
-const promptFixtures = [
-  ["compose_system", "默认手动系统", "publication_type title_limit content_limit"],
-  ["compose_user", "默认手动用户", "topic instructions sources"],
-  ["schedule_system", "默认定时系统", "publication_type title_limit content_limit"],
-  ["schedule_user", "默认定时用户", "keyword instructions recent_notes"],
-].map(([key, prefix, names]) => {
-  const variables = names.split(" ");
-  const content = `${prefix} ${variables.map((name) => `{{${name}}}`).join(" ")}`;
-  return {
-    key,
-    content,
-    default_content: content,
-    customized: false,
-    variables,
-  };
-});
-
 const ok = (data) => ({
   ok: true,
   status: 200,
@@ -66,91 +49,10 @@ function service(accounts = [A, B]) {
     text: { base_url: "", model: "", has_api_key: false },
     image: { base_url: "", model: "", has_api_key: false },
   };
-  const drafts = new Map();
-  const protections = new Map();
-  const tasks = new Map();
   const fetch = vi.fn(async (url, options) => {
-    if (url === "/api/v1/draft") {
-      const accountId = options.headers["X-XHS-Account-ID"];
-      if (options.method === "PUT") {
-        const body = JSON.parse(options.body);
-        const current = drafts.get(accountId)?.revision ?? 0;
-        if (body.base_revision !== current)
-          return {
-            ok: false,
-            status: 409,
-            json: async () => ({
-              success: false,
-              code: "DRAFT_REVISION_CONFLICT",
-              error: "版本冲突",
-            }),
-          };
-        drafts.set(accountId, {
-          payload: body.draft,
-          revision: current + 1,
-        });
-        return ok({ revision: current + 1 });
-      }
-      if (options.method === "DELETE") {
-        drafts.delete(accountId);
-        return ok({ revision: 0 });
-      }
-      const record = drafts.get(accountId);
-      return ok(
-        record
-          ? { draft: record.payload, revision: record.revision }
-          : { draft: null, revision: 0 },
-      );
-    }
-    if (url === "/api/v1/publish-protection") {
-      const accountId = options.headers["X-XHS-Account-ID"];
-      if (options.method === "PUT") {
-        const body = JSON.parse(options.body);
-        const current = protections.get(accountId)?.revision ?? 0;
-        if (body.base_revision !== current)
-          return {
-            ok: false,
-            status: 409,
-            json: async () => ({
-              success: false,
-              code: "PROTECTION_REVISION_CONFLICT",
-              error: "版本冲突",
-            }),
-          };
-        protections.set(accountId, {
-          revision: current + 1,
-          uncertain: body.uncertain === true,
-          last_published: body.last_published || "",
-        });
-        return ok({ revision: current + 1 });
-      }
-      const record = protections.get(accountId);
-      return ok(
-        record
-          ? {
-              revision: record.revision,
-              uncertain: record.uncertain,
-              last_published: record.last_published,
-              active_task_id: record.active_task_id || "",
-            }
-          : { revision: 0, uncertain: false, last_published: "" },
-      );
-    }
-    if (url === "/api/v1/publish") {
-      const accountId = options.headers["X-XHS-Account-ID"];
-      const task = {
-        id: "a".repeat(32), account_id: accountId, account_name: "账号A",
-        title: JSON.parse(options.body).title, kind: "publish", status: "queued",
-        message: "等待执行", created_at: "2026-11-14T08:00:00Z", updated_at: "2026-11-14T08:00:00Z",
-      };
-      tasks.set(task.id, task);
-      protections.set(accountId, { revision: 1, uncertain: true, last_published: "", active_task_id: task.id });
-      return { ...ok({ task }), status: 202 };
-    }
-    if (url.startsWith("/api/v1/tasks?"))
-      return ok({ tasks: [...tasks.values()], total: tasks.size, page: 1, page_size: 20 });
-    if (url.startsWith("/api/v1/tasks/"))
-      return ok({ task: tasks.get(url.split("/").at(-1)) });
+    if (url.startsWith("/api/v1/overview?"))
+      return ok({ page_size: 20, overview: { plans: 0, total: 0, needs_review: [], upcoming: [], records: [] } });
+    if (url === "/api/v1/schedules") return ok({ schedules: [] });
     if (url === "/api/v1/settings") {
       if (options.method === "PUT") {
         const body = JSON.parse(options.body);
@@ -190,7 +92,6 @@ function service(accounts = [A, B]) {
     }
     if (url === "/api/v1/accounts")
       return ok({ accounts, legacy_account_id: "A" });
-    if (url === "/api/v1/prompts") return ok({ prompts: promptFixtures });
     if (url.endsWith("/login/browser"))
       return ok({
         account_id: options.headers["X-XHS-Account-ID"],
@@ -225,9 +126,6 @@ function service(accounts = [A, B]) {
     }
     return ok({});
   });
-  fetch.seedDraft = (accountId, payload, revision = 1) =>
-    drafts.set(accountId, { payload, revision });
-  fetch.getDraft = (accountId) => drafts.get(accountId)?.payload;
   vi.stubGlobal("fetch", fetch);
   return fetch;
 }
@@ -253,196 +151,82 @@ const deferred = () => {
 const listCalls = (fetch) =>
   fetch.mock.calls.filter(([url]) => url === "/api/v1/accounts");
 
-describe("分步创作工作台", () => {
-  function workspaceService(accounts = [A]) {
-    const fetch = service(accounts);
+describe("桌面导航", () => {
+  it.each(["", "tasks", "prompts"])("入口 #%s 回到总览，只挂载四个导航入口", async (hash) => {
+    history.replaceState(null, "", `/#${hash}`);
+    const fetch = service([]);
+    render(<App />);
+    await screen.findByRole("heading", { name: "创建第一个内容计划" });
+    expect(location.hash).toBe("#workspace");
+    const nav = within(screen.getByRole("navigation", { name: "页面导航" }));
+    expect(nav.getAllByRole("button").map((button) => button.textContent)).toEqual([
+      "工作台", "定时计划", "账号", "设置",
+    ]);
+    expect(nav.getByRole("button", { name: "工作台" })).toHaveAttribute("aria-current", "page");
+    expect(fetch.mock.calls.map(([url]) => url).sort()).toEqual([
+      "/api/v1/accounts", "/api/v1/overview?page=1", "/api/v1/settings",
+    ]);
+  });
+
+  it("每次从总览创建计划都打开新编辑器，直接导航不会打开", async () => {
+    service([A]);
+    render(<App />);
+    await navigatePage("schedules");
+    expect(screen.queryByRole("heading", { name: "新增定时计划" })).not.toBeInTheDocument();
+    for (let i = 0; i < 2; i++) {
+      await navigatePage("workspace");
+      fireEvent.click(await screen.findByRole("button", { name: "创建第一个计划" }));
+      expect(await screen.findByRole("heading", { name: "新增定时计划" })).toBeVisible();
+      expect(location.hash).toBe("#schedules");
+      fireEvent.click(screen.getByRole("button", { name: "取消编辑" }));
+      expect(screen.queryByRole("heading", { name: "新增定时计划" })).not.toBeInTheDocument();
+    }
+  });
+
+  it("设置页保留应用更新，离开页面取消未完成的更新检查", async () => {
+    const fetch = service();
     const original = fetch.getMockImplementation();
-    fetch.mockImplementation((path, options) => {
-      if (path.startsWith("/api/v1/images/"))
-        return Promise.resolve({
-          ok: true,
-          blob: async () => new Blob(["image"], { type: "image/png" }),
-        });
-      if (path === "/api/v1/account/verify")
-        return Promise.resolve(
-          ok({
-            account_id: options.headers["X-XHS-Account-ID"],
-            user_id: "user-A",
-            username: "作者A",
-            is_logged_in: true,
-            status: "logged_in",
-          }),
-        );
-      return original(path, options);
-    });
-    return fetch;
-  }
-
-  it("每次只展示当前步骤，往返保留文字、图片和同一个预览节点", async () => {
-    const fetch = workspaceService();
-    fetch.seedDraft("A", {
-      title: "原稿标题",
-      content: "原稿正文",
-      tags: "#分享",
-      images: [
-        { id: "one", name: "封面", path: "/images/one.png" },
-        { id: "two", name: "内页", path: "/images/two.png" },
-      ],
-      sources: [
-        { id: "ref", token: "token", title: "参考笔记", selected: true },
-      ],
+    const checking = deferred();
+    fetch.mockImplementation((url, options) => {
+      if (url === "/api/v1/app-update") return Promise.resolve(ok({ current_version: "1.2.0", phase: "current" }));
+      if (url === "/api/v1/app-update/check") return checking.promise;
+      return original(url, options);
     });
     render(<App />);
-    const first = await screen.findByRole("tab", { name: "寻找灵感" });
-    await waitFor(() => expect(first).toBeEnabled());
-    expect(screen.getAllByRole("tabpanel")).toHaveLength(1);
-    expect(screen.getByRole("tabpanel", { name: "寻找灵感" })).toBeVisible();
-    expect(screen.getByLabelText("参考笔记")).toBeChecked();
-    const preview = screen.getByRole("complementary", { name: "笔记实时预览" });
-    const cover = within(preview).getByRole("img", { name: "笔记配图 1" });
-    fireEvent.click(screen.getByRole("button", { name: "预览下一张配图" }));
-    expect(within(preview).getByRole("img", { name: "笔记配图 2" })).toBe(
-      cover,
-    );
-    fireEvent.click(screen.getByRole("button", { name: /下一步：撰写文案/ }));
-    expect(screen.getByRole("tabpanel", { name: "撰写文案" })).toHaveFocus();
-    fireEvent.change(screen.getByLabelText("笔记标题"), {
-      target: { value: "修改后的标题" },
-    });
-    fireEvent.change(screen.getByLabelText("正文"), {
-      target: { value: "修改后的正文" },
-    });
-    expect(preview.querySelector("#preview-title")).toHaveTextContent(
-      "修改后的标题",
-    );
-    expect(preview.querySelector("#preview-content")).toHaveTextContent(
-      "修改后的正文",
-    );
-    fireEvent.click(screen.getByRole("button", { name: /下一步：制作配图/ }));
-    expect(screen.getByRole("tabpanel", { name: "制作配图" })).toBeVisible();
-    expect(screen.getByRole("img", { name: "内页" })).toBeVisible();
-    fireEvent.click(screen.getByRole("button", { name: "上一步" }));
-    expect(screen.getByLabelText("笔记标题")).toHaveValue("修改后的标题");
-    expect(screen.getByLabelText("正文")).toHaveValue("修改后的正文");
-    fireEvent.click(first);
-    expect(screen.getByLabelText("参考笔记")).toBeChecked();
-    expect(screen.getByRole("complementary", { name: "笔记实时预览" })).toBe(
-      preview,
-    );
-    expect(within(preview).getByRole("img", { name: "笔记配图 2" })).toBe(
-      cover,
-    );
-    expect(
-      fetch.mock.calls.some(
-        ([path, options]) =>
-          /\/feeds\/|\/ai\/compose/.test(path) ||
-          (path === "/api/v1/publish" && options.method === "POST"),
-      ),
-    ).toBe(false);
+    await navigatePage("settings");
+    expect(await screen.findByText("当前版本 1.2.0")).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "检查更新" }));
+    const [, request] = fetch.mock.calls.find(([url]) => url === "/api/v1/app-update/check");
+    expect(request.method).toBe("POST");
+    await navigatePage("workspace");
+    expect(request.signal.aborted).toBe(true);
+    await act(async () => checking.resolve(ok({ current_version: "1.2.0", phase: "available" })));
+    expect(screen.queryByRole("button", { name: "下载更新" })).not.toBeInTheDocument();
   });
 
-  it("Tab 支持键盘切换，无参考时可手写并直接进入后续步骤", async () => {
-    workspaceService();
-    render(<App />);
-    const first = await screen.findByRole("tab", { name: "寻找灵感" });
-    fireEvent.keyDown(first, { key: "ArrowRight" });
-    const writing = screen.getByRole("tab", { name: "撰写文案" });
-    expect(writing).toHaveFocus();
-    expect(writing).toHaveAttribute("aria-selected", "true");
-    expect(
-      screen.getByRole("button", { name: /按参考生成文案/ }),
-    ).toBeDisabled();
-    fireEvent.change(screen.getByLabelText("笔记标题"), {
-      target: { value: "手写笔记" },
-    });
-    fireEvent.keyDown(writing, { key: "End" });
-    const publish = screen.getByRole("tab", { name: "确认发布" });
-    expect(publish).toHaveFocus();
-    expect(screen.getByRole("tabpanel", { name: "确认发布" })).toBeVisible();
-    fireEvent.keyDown(publish, { key: "Home" });
-    expect(first).toHaveFocus();
-    fireEvent.keyDown(first, { key: "ArrowLeft" });
-    expect(publish).toHaveFocus();
-    expect(document.querySelector("#preview-title")).toHaveTextContent(
-      "手写笔记",
-    );
-  });
-
-  it("切换账号后回到第一步，重新进入文案时读取对应账号草稿", async () => {
+  it("启动、换页、切换账号和后台恢复不调用手动创作或保护轮询", async () => {
+    vi.useFakeTimers();
     localStorage.setItem("hongshu-workbench.account.v1", "A");
-    const fetch = workspaceService([A, B]);
-    fetch.seedDraft("A", { title: "A草稿" });
-    fetch.seedDraft("B", { title: "B草稿" });
-    render(<App />);
-    fireEvent.click(await screen.findByRole("tab", { name: "撰写文案" }));
-    expect(screen.getByLabelText("笔记标题")).toHaveValue("A草稿");
+    const fetch = service();
+    const { unmount } = render(<App />);
+    await act(async () => {});
     await navigatePage("accounts");
     const row = screen.getByRole("region", { name: "账号 账号B" });
     fireEvent.click(within(row).getByRole("button", { name: "切换账号" }));
-    await navigatePage("workspace");
-    expect(screen.getByRole("tab", { name: "寻找灵感" })).toHaveAttribute(
-      "aria-selected",
-      "true",
-    );
-    expect(document.querySelector("#preview-title")).toHaveTextContent("B草稿");
-    fireEvent.click(screen.getByRole("tab", { name: "撰写文案" }));
-    expect(screen.getByLabelText("笔记标题")).toHaveValue("B草稿");
-    expect(fetch.getDraft("A").title).toBe("A草稿");
-  });
-
-  it("只有第四步可检查发布，进入步骤不提交，确认勾选后才发送发布请求", async () => {
-    const fetch = workspaceService();
-    fetch.seedDraft("A", {
-      title: "待发布笔记",
-      content: "已核对的正文",
-      images: [{ id: "pic", name: "配图", path: "/images/pic.png" }],
-    });
-    render(<App />);
-    const first = await screen.findByRole("tab", { name: "寻找灵感" });
-    await waitFor(() => expect(first).toBeEnabled());
-    expect(
-      screen.queryByRole("button", { name: /检查并发布/ }),
-    ).not.toBeInTheDocument();
-    fireEvent.click(screen.getByRole("tab", { name: "确认发布" }));
-    expect(screen.getByLabelText("谁可以看")).toBeVisible();
-    expect(fetch.mock.calls.some(([path]) => path === "/api/v1/publish")).toBe(
-      false,
-    );
-    fireEvent.click(screen.getByRole("button", { name: /检查并发布/ }));
-    const dialog = await screen.findByRole("dialog", {
-      name: "准备好分享了吗？",
-    });
-    const confirm = within(dialog).getByRole("button", {
-      name: "确认发布",
-      exact: true,
-    });
-    expect(confirm).toBeDisabled();
-    expect(fetch.mock.calls.some(([path]) => path === "/api/v1/publish")).toBe(
-      false,
-    );
-    fireEvent.click(
-      within(dialog).getByRole("checkbox", { name: /我已核对正文/ }),
-    );
-    fireEvent.click(confirm);
-    await waitFor(() =>
-      expect(
-        fetch.mock.calls.filter(([path]) => path === "/api/v1/publish"),
-      ).toHaveLength(1),
-    );
-    const request = fetch.mock.calls.find(
-      ([path]) => path === "/api/v1/publish",
-    );
-    expect(request[1].headers["X-XHS-Account-ID"]).toBe("A");
-    await screen.findByText(/发布任务已接收/);
-    await waitFor(() => expect(screen.queryByRole("dialog", { name: "准备好分享了吗？" })).not.toBeInTheDocument());
-    expect(screen.getByRole("button", { name: /检查并发布/ })).toBeDisabled();
-    fireEvent.click(screen.getByRole("tab", { name: "撰写文案" }));
-    fireEvent.change(screen.getByLabelText("笔记标题"), { target: { value: "下一份草稿" } });
-    expect(screen.getByLabelText("笔记标题")).toHaveValue("下一份草稿");
+    expect(screen.getByLabelText("当前账号")).toHaveTextContent("账号B");
+    await navigatePage("settings");
+    await navigatePage("schedules");
     await navigatePage("tasks");
-    expect(await screen.findByRole("article", { name: "发布任务：待发布笔记" })).toHaveTextContent("排队中");
-    expect(screen.getByRole("button", { name: "任务", exact: true })).toHaveAttribute("aria-current", "page");
-    expect(fetch.mock.calls.filter(([path, options]) => path === "/api/v1/publish-protection" && options.method === "PUT")).toHaveLength(0);
+    await act(async () => {
+      window.dispatchEvent(new Event("pagehide"));
+      window.dispatchEvent(new Event("pageshow"));
+      await vi.advanceTimersByTimeAsync(65000);
+    });
+    unmount();
+    const allowed = ["/accounts", "/settings", "/app-update", "/schedules", "/overview"];
+    expect(fetch.mock.calls.filter(([url, { method }]) =>
+      method !== "GET" || !allowed.includes(url.replace("/api/v1", "").split("?")[0]),
+    )).toEqual([]);
   });
 });
 
@@ -731,7 +515,7 @@ describe("账号选择界面", () => {
     hidden.mockRestore();
   });
 
-  it("账号页可见时每60秒静默刷新，保留卡片、当前账号和未保存草稿", async () => {
+  it("账号页可见时每60秒静默刷新，保留卡片和当前账号", async () => {
     vi.useFakeTimers();
     accountsPage();
     const fetch = service([A]);
@@ -746,10 +530,6 @@ describe("账号选择界面", () => {
     render(<App />);
     await act(async () => {});
     await navigatePage("workspace");
-    fireEvent.click(screen.getByRole("tab", { name: "撰写文案" }));
-    fireEvent.change(screen.getByLabelText(/笔记标题/), {
-      target: { value: "正在写的草稿" },
-    });
     await navigatePage("accounts");
     expect(listCalls(fetch)).toHaveLength(2);
     pending = true;
@@ -763,7 +543,6 @@ describe("账号选择界面", () => {
     );
     expect(screen.getByLabelText("当前账号")).toHaveTextContent("账号A");
     await navigatePage("workspace");
-    expect(screen.getByLabelText(/笔记标题/)).toHaveValue("正在写的草稿");
     await act(async () => vi.advanceTimersByTime(120000));
     expect(listCalls(fetch)).toHaveLength(3);
   });
@@ -930,10 +709,9 @@ describe("账号选择界面", () => {
     ).toHaveLength(1);
   });
 
-  it("重置成功刷新缓存，不启动登录检查并保留当前草稿", async () => {
+  it("重置成功刷新缓存，不启动登录检查", async () => {
     accountsPage();
     const fetch = service([A]);
-    fetch.seedDraft("A", { title: "保留的草稿" });
     render(<App />);
     const row = await screen.findByRole("region", { name: "账号 账号A" });
     fireEvent.click(
@@ -950,9 +728,6 @@ describe("账号选择界面", () => {
     expect(
       fetch.mock.calls.filter(([url]) => url.endsWith("/account/verify")),
     ).toHaveLength(0);
-    await navigatePage("workspace");
-    fireEvent.click(screen.getByRole("tab", { name: "撰写文案" }));
-    expect(screen.getByLabelText(/笔记标题/)).toHaveValue("保留的草稿");
   });
   it("仅有一个账号时自动选择，其他标签页更新最近 ID 不切换本页", async () => {
     service([A]);
@@ -972,24 +747,22 @@ describe("账号选择界面", () => {
     expect(screen.getByLabelText("当前账号")).toHaveTextContent("账号A");
   });
 
-  it("已保存 ID 被删除后即使只剩一个账号也不自动切换，仍能打开设置", async () => {
+  it("已保存 ID 被删除后即使只剩一个账号也不自动切换，仍能设置", async () => {
     localStorage.setItem("hongshu-workbench.account.v1", "removed");
     service([B]);
     render(<App />);
-    await screen.findByText("请选择创作账号");
+    await screen.findByText(/上次选择的账号已不可用/);
     expect(screen.getByLabelText("当前账号")).toHaveTextContent("尚未选择账号");
-    fireEvent.click(screen.getByRole("button", { name: "打开设置" }));
+    fireEvent.click(screen.getByRole("button", { name: "设置" }));
     await screen.findByRole("heading", { name: "设置", level: 1 });
     expect(localStorage.getItem("hongshu-workbench.account.v1")).toBe(
       "removed",
     );
   });
 
-  it("选择 A/B 重新加载各自草稿，顶部和预览显示当前账号", async () => {
+  it("切换 A/B 后顶部显示当前账号，不触发登录检查", async () => {
     accountsPage();
     const fetch = service();
-    fetch.seedDraft("A", { title: "A标题" });
-    fetch.seedDraft("B", { title: "B标题" });
     render(<App />);
     const rowA = await screen.findByRole("region", { name: "账号 账号A" });
     fireEvent.click(within(rowA).getByRole("button", { name: "切换账号" }));
@@ -1001,17 +774,6 @@ describe("账号选择界面", () => {
     await waitFor(() =>
       expect(screen.getByLabelText("当前账号")).toHaveTextContent("账号B"),
     );
-    fireEvent.click(
-      screen.getByRole("button", { name: "工作台", exact: true }),
-    );
-    await screen.findByRole("heading", { name: "今天，想分享什么？" });
-    const writingTab = screen.getByRole("tab", { name: "撰写文案" });
-    await waitFor(() => expect(writingTab).toBeEnabled());
-    fireEvent.click(writingTab);
-    expect(screen.getByLabelText(/笔记标题/)).toHaveValue("B标题");
-    expect(document.querySelector("#preview-author")).toHaveTextContent(
-      "账号B",
-    );
     expect(
       fetch.mock.calls.filter(([url]) => url.endsWith("/account/verify")),
     ).toHaveLength(0);
@@ -1020,13 +782,7 @@ describe("账号选择界面", () => {
   it("无账号时从工作台进入账号页，添加后选中并打开扫码窗口", async () => {
     const fetch = service([]);
     render(<App />);
-    await screen.findByRole("heading", { name: "请先添加账号" });
-    expect(
-      screen.queryByRole("button", { name: "打开设置" }),
-    ).not.toBeInTheDocument();
-    fireEvent.click(
-      screen.getByRole("button", { name: "添加账号", exact: true }),
-    );
+    fireEvent.click(screen.getByRole("button", { name: "账号", exact: true }));
     await screen.findByRole("heading", { name: "账号", level: 1 });
     fireEvent.click(
       screen.getByRole("button", { name: "添加账号", exact: true }),
@@ -1237,7 +993,7 @@ describe("账号选择界面", () => {
         : original(url, options),
     );
     render(<App />);
-    fireEvent.click(screen.getByRole("button", { name: "打开设置" }));
+    fireEvent.click(screen.getByRole("button", { name: "设置" }));
     await screen.findByRole("heading", { name: "设置", level: 1 });
     fireEvent.change(screen.getByLabelText("工作台访问令牌"), {
       target: { value: "new-token" },
@@ -1308,7 +1064,7 @@ describe("账号选择界面", () => {
     accountsPage();
     localStorage.setItem("hongshu-workbench.account.v1", "A");
     const fetch = service();
-    fetch.seedDraft("A", { title: "A草稿" });
+    localStorage.setItem("hongshu-workbench.draft.v1:A", "legacy");
     render(<App />);
     const row = await screen.findByRole("region", { name: "账号 账号A" });
     await waitFor(() =>
@@ -1327,7 +1083,7 @@ describe("账号选择界面", () => {
     fireEvent.click(
       within(row).getByRole("button", { name: "移除", exact: true }),
     );
-    expect(screen.getByText(/下载文件、托管图片及本浏览器草稿/)).toBeVisible();
+    expect(screen.getByText(/下载文件、托管图片/)).toBeVisible();
     fireEvent.click(screen.getByRole("button", { name: "确认移除" }));
     await waitFor(() =>
       expect(screen.getByLabelText("当前账号")).toHaveTextContent(
@@ -1342,31 +1098,5 @@ describe("账号选择界面", () => {
           url === "/api/v1/accounts/A" && options.method === "DELETE",
       ),
     ).toBe(true);
-  });
-});
-
-describe("提示词页面", () => {
-  it("从侧边栏打开提示词页并读取全局模板", async () => {
-    const fetch = service([A]);
-    render(<App />);
-    fireEvent.click(
-      await screen.findByRole("button", { name: "提示词", exact: true }),
-    );
-    expect(
-      await screen.findByRole("heading", { name: "提示词", level: 1 }),
-    ).toBeVisible();
-    await waitFor(() =>
-      expect(
-        fetch.mock.calls.some(([path]) => path === "/api/v1/prompts"),
-      ).toBe(true),
-    );
-    expect(
-      await screen.findByDisplayValue(promptFixtures[0].content),
-    ).toBeVisible();
-    const request = fetch.mock.calls.find(
-      ([path]) => path === "/api/v1/prompts",
-    );
-    expect(request[1].headers).not.toHaveProperty("X-XHS-Account-ID");
-    expect(request[1].headers.Authorization).toBeUndefined();
   });
 });

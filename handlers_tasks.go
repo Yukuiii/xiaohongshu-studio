@@ -12,8 +12,7 @@ import (
 )
 
 const (
-	maxPublishTaskBytes = 1 << 20
-	idempotencyHeader   = "Idempotency-Key"
+	idempotencyHeader = "Idempotency-Key"
 )
 
 func (s *AppServer) requireTaskManager(c *gin.Context) bool {
@@ -65,11 +64,6 @@ func (s *AppServer) taskImageIDs(task accounts.PublishTask) []string {
 		return nil
 	}
 	return ids
-}
-
-func (s *AppServer) respondTaskAccepted(c *gin.Context, task accounts.PublishTask) {
-	task.ImageIDs = s.taskImageIDs(task)
-	c.JSON(http.StatusAccepted, SuccessResponse{Success: true, Data: gin.H{"task": task}, Message: "发布任务已接收"})
 }
 
 func (s *AppServer) listPublishTasksHandler(c *gin.Context) {

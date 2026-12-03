@@ -5,7 +5,7 @@ import { NotificationHost } from "./notifications.jsx";
 
 const accounts = [{ id: "A", name: "账号A", user_id: "user-A" }, { id: "B", name: "账号B", user_id: "user-B" }];
 const job = (changes = {}) => ({
-  id: "s1", name: "早餐计划", account_id: "A", account_name: "账号A", keyword: "早餐",
+  id: "s1", name: "早餐计划", account_id: "A", account_name: "账号A", prompt: "早餐",
   cron: "30 8 * * 1", timezone: "Asia/Shanghai",
   enabled: true, publication_type: "image", next_run_at: "2026-11-16T00:30:00Z", ...changes,
 });
@@ -36,28 +36,27 @@ const change = (label, value) => {
 };
 
 
-describe("定时任务用户操作", () => {
-  it.each(["", "面向新手，语气自然。\n不要营销口吻。"])("创作要求可选且随关键词保存：%s", async (instructions) => {
+describe("定时计划用户操作", () => {
+  it.each(["", "周五早餐"])("名称选填，不试写也可以保存并启用：%s", async (name) => {
     const api = vi.fn(async (path, options) => options.method === "POST" ? { schedule: job(options.body) } : { schedules: [] });
     render(<Schedules api={api} token="token" active accounts={accounts} />);
-    await screen.findByText("还没有定时任务");
+    await screen.findByText("还没有定时计划");
     expect(screen.queryByRole("status")).not.toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "新增定时任务" }));
-    change("任务名称", "周五早餐");
+    fireEvent.click(screen.getByRole("button", { name: "新增定时计划" }));
+    change("计划名称（选填）", name);
     change("发布账号", "B");
-    change("创作关键词", "早餐食谱");
-    change("创作要求（可选）", instructions);
+    change("创作提示词", "早餐食谱");
     change("执行频率", "weekly");
     change("星期", "5");
     change("执行时间", "07:45");
     change("时区", "Asia/Tokyo");
-    fireEvent.click(screen.getByRole("button", { name: "保存并自动发布" }));
-    await waitFor(() => expect(api.mock.calls.find(([, options]) => options.method === "POST")?.[1].body).toEqual({
-      name: "周五早餐", account_id: "B", keyword: "早餐食谱", instructions,
+    fireEvent.click(screen.getByRole("button", { name: "保存并启用" }));
+    await waitFor(() => expect(api.mock.calls.find(([path, options]) => path === "/schedules" && options.method === "POST")?.[1].body).toEqual({
+      name, account_id: "B", prompt: "早餐食谱",
       cron: "45 7 * * 5", timezone: "Asia/Tokyo", enabled: true, publication_type: "image",
     }));
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
-    expect(api.mock.calls.every(([path]) => path === "/schedules")).toBe(true);
+    expect(api.mock.calls.every(([path]) => ["/schedules", "/schedules/next"].includes(path))).toBe(true);
   });
 
   it.each([
@@ -66,31 +65,126 @@ describe("定时任务用户操作", () => {
     ["0 9 31 * *", "monthly"],
     ["*/15 8-18 * * 1-5", "custom"],
   ])("编辑 %s 时识别频率且保持执行规则", async (cron, mode) => {
-    const schedule = job({ cron, topic: "旧选题", instructions: "旧要求", reference_count: 20 });
+    const schedule = job({ cron, prompt: "旧提示词" });
     const api = vi.fn(async (path, options) => options.method === "PUT" ? { schedule: { ...schedule, ...options.body } } : { schedules: [schedule] });
     render(<Schedules api={api} token="token" active accounts={accounts} />);
     fireEvent.click(await screen.findByRole("button", { name: "编辑", exact: true }));
     expect(screen.getByLabelText("执行频率")).toHaveTextContent(choiceLabels.执行频率[mode]);
-    expect(screen.getByLabelText("创作要求（可选）")).toHaveValue("旧要求");
-    const instructions = mode === "daily" ? "" : "新创作要求";
-    change("创作要求（可选）", instructions);
-    change("任务名称", "修改名称");
-    fireEvent.click(screen.getByRole("button", { name: "保存并自动发布" }));
+    expect(screen.getByLabelText("创作提示词")).toHaveValue("旧提示词");
+    change("创作提示词", "新提示词");
+    change("计划名称（选填）", "修改名称");
+    fireEvent.click(screen.getByRole("button", { name: "保存并启用" }));
     await waitFor(() => expect(api.mock.calls.find(([, options]) => options.method === "PUT")?.[1].body).toEqual({
-      name: "修改名称", account_id: "A", keyword: "早餐", instructions, cron, timezone: "Asia/Shanghai", enabled: true, publication_type: "image",
+      name: "修改名称", account_id: "A", prompt: "新提示词", cron, timezone: "Asia/Shanghai", enabled: true, publication_type: "image",
     }));
   });
 
   it("未绑定账号只能保存暂停计划，绑定后无需当前登录状态即可启用", async () => {
     const api = vi.fn(async (path, options) => options.method === "POST" ? { schedule: job(options.body) } : { schedules: [] });
     render(<Schedules api={api} token="token" active accounts={[{ id: "A", name: "未绑定账号" }]} />);
-    await screen.findByText("还没有定时任务");
-    fireEvent.click(screen.getByRole("button", { name: "新增定时任务" }));
-    change("任务名称", "暂停计划"); change("创作关键词", "早餐");
-    expect(screen.getByRole("button", { name: "保存并自动发布" })).toBeDisabled();
-    fireEvent.click(screen.getByLabelText("启用定时任务"));
+    await screen.findByText("还没有定时计划");
+    fireEvent.click(screen.getByRole("button", { name: "新增定时计划" }));
+    change("计划名称（选填）", "暂停计划"); change("创作提示词", "早餐");
+    expect(screen.getByRole("button", { name: "保存并启用" })).toBeDisabled();
     fireEvent.click(screen.getByRole("button", { name: "保存为暂停" }));
-    await waitFor(() => expect(api.mock.calls.find(([, options]) => options.method === "POST")?.[1].body.enabled).toBe(false));
+    await waitFor(() => expect(api.mock.calls.find(([path, options]) => path === "/schedules" && options.method === "POST")?.[1].body.enabled).toBe(false));
+  });
+
+  it.each([false, true])("没有选中账号时可试写但不能保存或启用（已有账号：%s）", async (hasAccounts) => {
+    const api = vi.fn(async (path) => path === "/schedules/preview"
+      ? { title: "匿名早餐示例", content: "做法" } : { schedules: [] });
+    render(<Schedules api={api} token="key" accounts={hasAccounts ? accounts : []} active createRequest={1} />);
+    if (hasAccounts) {
+      fireEvent.click(screen.getByLabelText("发布账号"));
+      fireEvent.click(screen.getByRole("option", { name: "请选择账号" }));
+    }
+    expect(screen.getByRole("button", { name: "试写一篇" })).toBeDisabled();
+    change("创作提示词", "写一个做早餐的教程");
+    const trial = screen.getByRole("button", { name: "试写一篇" });
+    expect(trial).toBeEnabled();
+    fireEvent.click(trial);
+    expect(await screen.findByRole("heading", { name: "匿名早餐示例" })).toBeVisible();
+    expect(api.mock.calls.find(([path]) => path === "/schedules/preview")[1].body).toEqual({ prompt: "写一个做早餐的教程", publication_type: "image" });
+    expect(screen.getByRole("button", { name: "保存为暂停" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "保存并启用" })).toBeDisabled();
+    expect(api.mock.calls.some(([path, opts]) => path === "/schedules" && opts.method === "POST")).toBe(false);
+  });
+
+  it("试写只发送创作参数，防止重复请求，不保存也不发布", async () => {
+    const trial = deferred();
+    const api = vi.fn(async (path) => path === "/schedules/preview" ? trial.promise : { schedules: [] });
+    render(<Schedules api={api} token="key" accounts={accounts} active createRequest={1} />);
+    const trialArea = () => screen.getByRole("complementary", { name: "试写预览" });
+    const placeholder = within(trialArea()).getByRole("figure", { name: "只读笔记预览" });
+    expect(placeholder).toHaveTextContent("把生活的灵感装进一篇笔记");
+    expect(placeholder).toHaveTextContent("你的下一篇好笔记");
+    expect(placeholder).toHaveTextContent("说点什么…");
+    expect(placeholder).toHaveTextContent("排版占位 · 未生成");
+    expect(trialArea()).toHaveTextContent("生图服务");
+    const button = within(trialArea()).getByRole("button", { name: "试写一篇" });
+    expect(button.form).toBeNull();
+    expect(button).toHaveAttribute("type", "button");
+    expect(button).toBeDisabled();
+    change("创作提示词", "  写一道家常菜  ");
+    change("发布账号", "B");
+    const tryAgain = screen.getByRole("button", { name: "试写一篇" });
+    const phone = within(trialArea()).getByRole("figure", { name: "只读笔记预览" });
+    fireEvent.click(tryAgain); fireEvent.click(tryAgain);
+    expect(tryAgain).toBeDisabled();
+    expect(phone).toBeVisible();
+    expect(within(trialArea()).getByRole("status")).toHaveTextContent("正在试写");
+    const writes = () => api.mock.calls.filter(([path, options]) => options.method && path !== "/schedules/next");
+    expect(writes()).toEqual([["/schedules/preview", expect.objectContaining({ token: "key", method: "POST", body: {
+      prompt: "写一道家常菜", account_id: "B", publication_type: "image",
+    } })]]);
+    expect(screen.getByRole("button", { name: "保存并启用" })).toBeEnabled();
+    await act(async () => trial.resolve({ title: "一道家常菜", content: "正文", tags: ["美食"], image_data_url: "data:image/png;base64,AA==" }));
+    const note = within(trialArea()).getByRole("figure", { name: "只读笔记预览" });
+    expect(note).toBe(phone);
+    expect(note).not.toHaveTextContent("排版占位");
+    expect(note).toHaveTextContent("一道家常菜");
+    expect(within(note).getByRole("img", { name: "试写配图" })).toHaveAttribute("src", "data:image/png;base64,AA==");
+    expect(within(note).queryByRole("button")).not.toBeInTheDocument();
+    change("创作提示词", "换一道菜");
+    expect(screen.queryByText("一道家常菜")).not.toBeInTheDocument();
+    expect(writes()).toHaveLength(1);
+  });
+
+  it.each(["提示词", "账号", "格式", "切换计划", "取消", "离开", "令牌", "重新新建"])("%s 变化后丢弃迟到的试写结果", async (reason) => {
+    const old = deferred();
+    const api = vi.fn(async (path) => path === "/schedules/preview" ? old.promise : { schedules: [job()] });
+    const props = { api, token: "key", active: true, accounts, createRequest: 1 };
+    const view = render(<Schedules {...props} />);
+    change("创作提示词", "旧提示词");
+    fireEvent.click(screen.getByRole("button", { name: "试写一篇" }));
+    const signal = api.mock.calls.find(([path]) => path === "/schedules/preview")[1].signal;
+    if (reason === "提示词") { change("创作提示词", "新"); change("创作提示词", "旧提示词"); }
+    if (reason === "账号") change("发布账号", "B");
+    if (reason === "格式") change("发布类型", "long_text");
+    if (reason === "切换计划") fireEvent.click(await screen.findByRole("button", { name: "编辑", exact: true }));
+    if (reason === "取消") fireEvent.click(screen.getByRole("button", { name: "取消编辑" }));
+    if (reason === "离开") { view.rerender(<Schedules {...props} active={false} />); view.rerender(<Schedules {...props} />); }
+    if (reason === "令牌") view.rerender(<Schedules {...props} token="new" />);
+    if (reason === "重新新建") { view.rerender(<Schedules {...props} createRequest={2} />); expect(screen.getByLabelText("创作提示词")).toHaveValue(""); }
+    expect(signal.aborted).toBe(true);
+    await act(async () => old.resolve({ title: "迟到的试写", content: "不应显示" }));
+    expect(screen.queryByText("迟到的试写")).not.toBeInTheDocument();
+  });
+
+  it("按后端返回的下次时间和计划时区显示，旧规则响应不能覆盖", async () => {
+    const old = deferred();
+    const api = vi.fn(async (path, options) => {
+      if (path !== "/schedules/next") return { schedules: [job()] };
+      return options.body.timezone === "Asia/Shanghai" ? old.promise : { next_run_at: "2027-02-05T22:15:00Z" };
+    });
+    render(<Schedules api={api} token="token" active accounts={accounts} />);
+    fireEvent.click(await screen.findByRole("button", { name: "编辑", exact: true }));
+    await waitFor(() => expect(api).toHaveBeenCalledWith("/schedules/next", expect.objectContaining({ method: "POST", body: { cron: "30 8 * * 1", timezone: "Asia/Shanghai" } })));
+    change("时区", "Asia/Tokyo");
+    const expected = new Date("2027-02-05T22:15:00Z").toLocaleString("zh-CN", { timeZone: "Asia/Tokyo", hour12: false });
+    expect(await screen.findByText(`${expected}（Asia/Tokyo）`)).toBeVisible();
+    await act(async () => old.resolve({ next_run_at: "2028-01-01T01:30:00Z" }));
+    expect(screen.getByText(`${expected}（Asia/Tokyo）`)).toHaveAttribute("datetime", "2027-02-05T22:15:00Z");
   });
 
   it("切换执行记录和分页时丢弃旧响应，保留完整正文与参考", async () => {
@@ -103,10 +197,10 @@ describe("定时任务用户操作", () => {
       return runs([run({ title: "晚餐记录", sources: [{ feed_id: "f1", title: "完整参考", content: fullText, author: "作者" }] })], 21);
     });
     render(<Schedules api={api} token="token" active accounts={accounts} />);
-    const first = await screen.findByRole("article", { name: "定时任务：早餐计划" });
+    const first = await screen.findByRole("article", { name: "定时计划：早餐计划" });
     fireEvent.click(within(first).getByRole("button", { name: "详情与执行记录" }));
     await waitFor(() => expect(api.mock.calls.some(([path]) => path.includes("s1/runs"))).toBe(true));
-    fireEvent.click(within(screen.getByRole("article", { name: "定时任务：晚餐计划" })).getByRole("button", { name: "详情与执行记录" }));
+    fireEvent.click(within(screen.getByRole("article", { name: "定时计划：晚餐计划" })).getByRole("button", { name: "详情与执行记录" }));
     await screen.findByRole("article", { name: "执行记录：晚餐记录" });
     fireEvent.click(screen.getByText("完整参考（1 篇）"));
     expect(screen.getByText("参考第一段 参考第二段")).toHaveTextContent("参考第一段 参考第二段");
@@ -126,15 +220,15 @@ describe("定时任务用户操作", () => {
     });
     const view = render(<Schedules api={api} token="old" active accounts={accounts} />);
     fireEvent.click(await screen.findByRole("button", { name: "编辑", exact: true }));
-    fireEvent.click(screen.getByRole("button", { name: "保存并自动发布" }));
+    fireEvent.click(screen.getByRole("button", { name: "保存并启用" }));
     const request = api.mock.calls.find(([, options]) => options.method === "PUT")[1];
     view.rerender(<Schedules api={api} token="new" active accounts={accounts} />);
-    await screen.findByRole("article", { name: "定时任务：新令牌任务" });
+    await screen.findByRole("article", { name: "定时计划：新令牌任务" });
     expect(request.signal.aborted).toBe(true);
     await act(async () => saving.resolve({ schedule: job() }));
-    expect(screen.queryByRole("heading", { name: "编辑定时任务" })).not.toBeInTheDocument();
-    expect(screen.queryByText("定时任务已保存，将按计划自动发布。")).not.toBeInTheDocument();
-    expect(screen.queryByRole("article", { name: "定时任务：旧令牌任务" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "编辑定时计划" })).not.toBeInTheDocument();
+    expect(screen.queryByText("定时计划已保存，将按计划自动发布。")).not.toBeInTheDocument();
+    expect(screen.queryByRole("article", { name: "定时计划：旧令牌任务" })).not.toBeInTheDocument();
   });
 
   it("离开页面停止轮询，返回重新读取并忽略已取消的旧请求", async () => {
@@ -149,12 +243,12 @@ describe("定时任务用户操作", () => {
     expect(api).toHaveBeenCalledTimes(1);
     vi.useRealTimers();
     view.rerender(<Schedules api={api} token="token" active accounts={accounts} />);
-    await screen.findByRole("article", { name: "定时任务：重新读取的任务" });
+    await screen.findByRole("article", { name: "定时计划：重新读取的任务" });
     await act(async () => old.resolve({ schedules: [job({ name: "旧请求任务" })] }));
-    expect(screen.queryByRole("article", { name: "定时任务：旧请求任务" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("article", { name: "定时计划：旧请求任务" })).not.toBeInTheDocument();
   });
   it("长文编辑与启停保留发布类型和创作要求", async () => {
-    let schedule = job({ topic: "旧选题", instructions: "旧要求", reference_count: 20 });
+    let schedule = job({ prompt: "旧提示词" });
     const api = vi.fn(async (path, options) => {
       if (options.method === "PUT") {
         schedule = { ...schedule, ...options.body };
@@ -166,18 +260,18 @@ describe("定时任务用户操作", () => {
     fireEvent.click(await screen.findByRole("button", { name: "编辑", exact: true }));
     expect(screen.getByLabelText("发布类型")).toHaveTextContent(choiceLabels.发布类型.image);
     change("发布类型", "long_text");
-    fireEvent.click(screen.getByRole("button", { name: "保存并自动发布" }));
+    fireEvent.click(screen.getByRole("button", { name: "保存并启用" }));
     await waitFor(() => expect(screen.queryByLabelText("发布类型")).not.toBeInTheDocument());
     fireEvent.click(screen.getByRole("button", { name: "编辑", exact: true }));
     expect(screen.getByLabelText("发布类型")).toHaveTextContent(choiceLabels.发布类型.long_text);
     fireEvent.click(screen.getByRole("button", { name: "取消编辑" }));
     fireEvent.click(screen.getByRole("button", { name: "暂停", exact: true }));
     await waitFor(() => expect(api.mock.calls.filter(([, options]) => options.method === "PUT").at(-1)[1].body).toEqual({
-      name: "早餐计划", account_id: "A", keyword: "早餐", instructions: "旧要求", cron: "30 8 * * 1", timezone: "Asia/Shanghai", publication_type: "long_text", enabled: false,
+      name: "早餐计划", account_id: "A", prompt: "旧提示词", cron: "30 8 * * 1", timezone: "Asia/Shanghai", publication_type: "long_text", enabled: false,
     }));
     fireEvent.click(await screen.findByRole("button", { name: "启用", exact: true }));
     await waitFor(() => expect(api.mock.calls.filter(([, options]) => options.method === "PUT").at(-1)[1].body).toEqual({
-      name: "早餐计划", account_id: "A", keyword: "早餐", instructions: "旧要求", cron: "30 8 * * 1", timezone: "Asia/Shanghai", publication_type: "long_text", enabled: true,
+      name: "早餐计划", account_id: "A", prompt: "旧提示词", cron: "30 8 * * 1", timezone: "Asia/Shanghai", publication_type: "long_text", enabled: true,
     }));
   });
 
@@ -200,7 +294,7 @@ describe("定时任务用户操作", () => {
     expect(record).toHaveTextContent("重试来源：failed-run");
     expect(api.mock.calls.find(([path]) => path.endsWith("/retry"))).toEqual(["/schedules/s1/retry", expect.objectContaining({ method: "POST", token: "token", body: { run_id: "failed-run" } })]);
     expect(screen.queryByRole("button", { name: "重试最近执行" })).not.toBeInTheDocument();
-    expect(within(screen.getByRole("article", { name: "定时任务：早餐计划" })).getByRole("button", { name: "启用", exact: true })).toBeEnabled();
+    expect(within(screen.getByRole("article", { name: "定时计划：早餐计划" })).getByRole("button", { name: "启用", exact: true })).toBeEnabled();
   });
 
   it.each([
@@ -212,7 +306,7 @@ describe("定时任务用户操作", () => {
   ])("服务未允许或存在执行风险时不提供重试：%j", async (state) => {
     const api = vi.fn().mockResolvedValue({ schedules: [job({ last_run_id: "last", ...state })] });
     render(<Schedules api={api} token="token" active accounts={accounts} />);
-    await screen.findByRole("article", { name: "定时任务：早餐计划" });
+    await screen.findByRole("article", { name: "定时计划：早餐计划" });
     expect(screen.queryByRole("button", { name: "重试最近执行" })).not.toBeInTheDocument();
   });
 
@@ -228,9 +322,14 @@ describe("定时任务用户操作", () => {
     const trigger = await screen.findByRole("button", { name: "详情与执行记录" });
     fireEvent.click(trigger);
     expect(screen.getByRole("heading", { name: "早餐计划 · 执行记录" })).toHaveFocus();
-    const image = await screen.findByRole("img", { name: "本次生成图片 1" });
+    const expand = await screen.findByText("笔记预览");
+    expect(api.mock.calls.some(([path]) => path.startsWith("/images/"))).toBe(false);
+    fireEvent.click(expand);
+    const image = await screen.findByRole("img", { name: "笔记配图 1" });
     expect(image).toHaveAttribute("src", "blob:preview");
     expect(api.mock.calls.find(([path]) => path === "/images/image-1")?.[1]).toMatchObject({ accountId: "B", token: "private-token", blob: true });
+    expect(api.mock.calls.some(([path]) => path === "/images/image-2")).toBe(false);
+    fireEvent.click(screen.getByRole("button", { name: "预览下一张配图" }));
     const pending = api.mock.calls.find(([path]) => path === "/images/image-2")[1];
     fireEvent.click(screen.getByRole("button", { name: "关闭详情" }));
     expect(screen.queryByRole("region", { name: "早餐计划 · 执行记录" })).not.toBeInTheDocument();
@@ -252,8 +351,9 @@ describe("定时任务用户操作", () => {
       const link = await screen.findByRole("link", { name: "打开笔记" });
       expect(link).toHaveAttribute("href", url);
       expect(link).toHaveAttribute("target", "_blank");
+      fireEvent.click(screen.getByText("笔记预览"));
+      expect(await screen.findByText("完整的正文")).toBeVisible();
       expect(screen.getAllByText("完整的正文")).toHaveLength(1);
-      expect(screen.getAllByText("本次早餐")).toHaveLength(1);
       fireEvent.click(screen.getByRole("button", { name: "复制链接" }));
       expect(writeText).toHaveBeenCalledWith(url);
       expect(await screen.findByRole(fails ? "alert" : "status")).toBeVisible();
@@ -272,7 +372,8 @@ describe("定时任务用户操作", () => {
     render(<Schedules api={api} token="token" active accounts={accounts} />);
     fireEvent.click(await screen.findByRole("button", { name: "详情与执行记录" }));
     const record = await screen.findByRole("article", { name: "执行记录：本次早餐" });
-    expect(within(record).getByText("完整的正文")).toBeVisible();
+    fireEvent.click(within(record).getByText("笔记预览"));
+    expect(await within(record).findByText("完整的正文")).toBeVisible();
     expect(within(record).getByText("发布成功", { exact: true })).toBeVisible();
     expect(within(record).queryByRole("link", { name: "打开笔记" })).not.toBeInTheDocument();
     expect(within(record).queryByRole("button", { name: "复制链接" })).not.toBeInTheDocument();

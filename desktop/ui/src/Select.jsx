@@ -2,7 +2,7 @@ import { Children, isValidElement, useId, useLayoutEffect, useRef, useState } fr
 import { createPortal } from "react-dom";
 import "./select.css";
 
-export default function Select({ id, value, onChange, children, disabled = false, required = false, name }) {
+export default function Select({ id, value, onChange, children, disabled = false, required = false, name, openRequest = 0 }) {
   const generatedId = useId();
   const controlId = id || `select-${generatedId}`;
   const menuId = `${controlId}-options`;
@@ -39,6 +39,13 @@ export default function Select({ id, value, onChange, children, disabled = false
     close();
     trigger.current?.focus({ preventScroll: true });
   };
+
+  useLayoutEffect(() => {
+    if (openRequest && enabled()) {
+      trigger.current.focus({ preventScroll: true });
+      show();
+    }
+  }, [openRequest]);
 
   useLayoutEffect(() => {
     if (open && trigger.current.matches(":disabled")) close();

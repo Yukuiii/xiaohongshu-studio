@@ -1,13 +1,8 @@
-# 定时创作任务
-
-根据以下关键词和可选创作要求自主选择具体主题，参考近期文章避开已经覆盖的问题和结论，遵循系统消息中的创作规则和输出格式。
-
-## 输入数据
+按以下计划创作一篇笔记。`prompt` 是本次创作要求；`recent_notes` 只用于避重。
 
 ```json
 {
-  "keyword": {{keyword}},
-  "instructions": {{instructions}},
+  "prompt": {{prompt}},
   "recent_notes": {{recent_notes}}
 }
 ```

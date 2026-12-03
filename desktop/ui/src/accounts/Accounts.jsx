@@ -106,7 +106,7 @@ export default function Accounts({ account, manager, busy }) {
             账号
           </h1>
           <p className="muted">
-            每个账号独立保存浏览器数据、草稿和发布记录。登录状态来自最近检查，可手动刷新。
+            每个账号使用独立的登录环境，定时计划会按指定的账号发布。登录状态来自最近检查，可手动刷新。
           </p>
         </div>
         <div className="button-group">
@@ -308,9 +308,9 @@ export default function Accounts({ account, manager, busy }) {
           ) : (
             <p className="muted">
               {dialog?.kind === "reset"
-                ? `将清空「${dialog.item.name}」的完整浏览器数据，包括 Cookie、站点存储、缓存、权限和配置，需要重新登录。账号 ID、身份绑定、指纹、工作台草稿和素材会保留。`
+                ? `将清空「${dialog.item.name}」的完整浏览器数据，包括 Cookie、站点存储、缓存、权限和配置，需要重新登录。账号 ID、身份绑定、指纹、计划和已有素材会保留。`
                 : dialog
-                  ? `将移除「${dialog.item.name}」，并清理该账号的浏览器数据、下载文件、托管图片及本浏览器草稿。其他账号和公共模型设置不受影响。此操作无法撤销。`
+                  ? `将移除「${dialog.item.name}」，并暂停该账号的计划，清理浏览器数据、下载文件、托管图片和旧草稿。发布记录保留，其他账号和模型设置不受影响。此操作无法撤销。`
                   : ""}
             </p>
           )}

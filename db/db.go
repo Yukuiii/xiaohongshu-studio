@@ -17,7 +17,7 @@ import (
 //go:embed schema.sql
 var schemaSQL string
 
-const schemaVersion = 7
+const schemaVersion = 8
 
 // Open 创建目录、打开 SQLite 并应用 schema；同一数据库只保留一个连接。
 func Open(path string) (*sql.DB, error) {
@@ -108,6 +108,8 @@ func schemaStatements(afterVersion int) []string {
 			version = 6
 		case "-- schema version 7":
 			version = 7
+		case "-- schema version 8":
+			version = 8
 		}
 		if version <= afterVersion || strings.HasPrefix(strings.TrimSpace(line), "--") {
 			continue

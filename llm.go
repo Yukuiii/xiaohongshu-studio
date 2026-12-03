@@ -15,9 +15,7 @@ import (
 	"time"
 )
 
-// OpenAI 兼容接口的轻量客户端。只依赖 base_url + api_key + model 三件套，
-// DeepSeek / Kimi / Qwen / GLM / OpenAI 等主流服务都适配同一套协议。
-// 配置可由服务端保存，也兼容每次请求显式传入。
+// 文字生成使用 Responses API，生图与模型列表使用各自的兼容端点。
 
 // LLMConfig 一次模型调用所需的配置。
 type LLMConfig struct {
@@ -42,8 +40,7 @@ func (c LLMConfig) validate(needModel bool) error {
 }
 
 // normalizeBaseURL 把用户填的地址规整为「不含端点后缀」的基础地址。
-// 允许带尾斜杠，也允许直接粘贴完整的端点（如 /chat/completions），
-// 统一裁掉端点部分，避免拼出 /v1/chat/completions/chat/completions。
+// 完整端点和历史设置中的 Chat 地址均归一为同一基础地址，不向旧端点发请求。
 func normalizeBaseURL(raw string) (string, error) {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
@@ -54,7 +51,7 @@ func normalizeBaseURL(raw string) (string, error) {
 		return "", errors.New("接口地址必须是无账号、查询参数和片段的完整 http/https 地址")
 	}
 	u.Path = strings.TrimRight(u.Path, "/")
-	for _, suffix := range []string{"/chat/completions", "/images/generations", "/models"} {
+	for _, suffix := range []string{"/responses", "/chat/completions", "/images/generations", "/models"} {
 		if strings.HasSuffix(u.Path, suffix) {
 			u.Path = strings.TrimSuffix(u.Path, suffix)
 			break
@@ -66,7 +63,7 @@ func normalizeBaseURL(raw string) (string, error) {
 }
 
 const (
-	llmChatTimeout  = 180 * time.Second
+	llmTextTimeout  = 180 * time.Second
 	llmListTimeout  = 30 * time.Second
 	llmImageTimeout = 300 * time.Second
 	// maxLLMResponseBytes 模型响应的读取上限，防止异常服务把内存打爆。
@@ -84,21 +81,42 @@ func newLLMClient() *llmClient {
 	}}}
 }
 
-// doJSON 发 JSON 请求并解析响应；非 2xx 仅返回状态码，避免密钥回显。
-func (c *llmClient) doJSON(ctx context.Context, method, endpoint string, cfg LLMConfig, payload, out any) error {
+// 某些网关会在 HTTP 200 响应中返回业务错误。
+type modelOutcome struct {
+	Error  json.RawMessage `json:"error"`
+	Status string          `json:"status"`
+}
+
+func (o modelOutcome) checkOutcome() error {
+	if len(o.Error) != 0 && string(o.Error) != "null" {
+		return errors.New("模型接口返回错误，详情请查看 studio.log")
+	}
+	if o.Status != "" && o.Status != "completed" {
+		return errors.New("模型响应未完成，详情请查看 studio.log")
+	}
+	return nil
+}
+
+// requestModel 只接受固定端点，成功时由调用者关闭响应体。
+func (c *llmClient) requestModel(ctx context.Context, method, route, accept string, cfg LLMConfig, payload any, sensitive ...string) (*http.Response, error) {
+	base, err := normalizeBaseURL(cfg.BaseURL)
+	if err != nil {
+		return nil, err
+	}
 	var body io.Reader
 	if payload != nil {
 		buf, err := json.Marshal(payload)
 		if err != nil {
-			return fmt.Errorf("序列化请求失败: %w", err)
+			return nil, fmt.Errorf("序列化请求失败: %w", err)
 		}
 		body = bytes.NewReader(buf)
 	}
 
-	req, err := http.NewRequestWithContext(ctx, method, endpoint, body)
+	req, err := http.NewRequestWithContext(ctx, method, base+route, body)
 	if err != nil {
-		return errors.New("无法构造模型请求")
+		return nil, errors.New("无法构造模型请求")
 	}
+	req.Header.Set("Accept", accept)
 	req.Header.Set("Authorization", "Bearer "+cfg.APIKey)
 	if payload != nil {
 		req.Header.Set("Content-Type", "application/json")
@@ -106,10 +124,23 @@ func (c *llmClient) doJSON(ctx context.Context, method, endpoint string, cfg LLM
 
 	resp, err := c.client.Do(req)
 	if err != nil {
-		return modelRequestError(ctx, "请求模型接口失败，请检查地址和网络")
+		return nil, modelRequestError(ctx, "请求模型接口失败，请检查地址和网络")
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		defer resp.Body.Close()
+		logModelHTTPFailure(route, resp, cfg, sensitive...)
+		return nil, fmt.Errorf("模型接口返回 HTTP %d，详情请查看 studio.log", resp.StatusCode)
+	}
+
+	return resp, nil
+}
+
+func (c *llmClient) doJSON(ctx context.Context, method, route string, cfg LLMConfig, payload any, out interface{ checkOutcome() error }, sensitive ...string) error {
+	resp, err := c.requestModel(ctx, method, route, "application/json", cfg, payload, sensitive...)
+	if err != nil {
+		return err
 	}
 	defer resp.Body.Close()
-
 	data, err := io.ReadAll(io.LimitReader(resp.Body, maxLLMResponseBytes+1))
 	if err != nil {
 		return modelRequestError(ctx, "读取模型响应失败")
@@ -117,15 +148,22 @@ func (c *llmClient) doJSON(ctx context.Context, method, endpoint string, cfg LLM
 	if len(data) > maxLLMResponseBytes {
 		return errors.New("模型响应超过 32MiB 上限")
 	}
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return fmt.Errorf("模型接口返回 HTTP %d，请检查配置与模型支持情况", resp.StatusCode)
+	if err := json.Unmarshal(data, out); err != nil {
+		return errors.New("模型接口未返回有效 JSON")
 	}
-	if out != nil {
-		if err := json.Unmarshal(data, out); err != nil {
-			return errors.New("模型接口未返回有效 JSON")
-		}
+	if err := out.checkOutcome(); err != nil {
+		logUpstreamError(route, resp, cfg, data, sensitive...)
+		return err
 	}
 	return nil
+}
+
+func logModelHTTPFailure(route string, resp *http.Response, cfg LLMConfig, sensitive ...string) {
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxDiagnosticBody+1))
+	if err != nil || len(body) > maxDiagnosticBody {
+		body = nil
+	}
+	logUpstreamError(route, resp, cfg, body, sensitive...)
 }
 
 // 不回显上游正文、URL 或网络错误，避免服务商将密钥带回响应。
@@ -136,54 +174,55 @@ func modelRequestError(ctx context.Context, message string) error {
 	return errors.New(message)
 }
 
-// chat 调用 chat/completions，返回首条回复文本。
-func (c *llmClient) chat(ctx context.Context, cfg LLMConfig, system, user string) (string, error) {
-	base, err := normalizeBaseURL(cfg.BaseURL)
+// generateText 只请求流式 Responses，调用者拿到的是生成成功的完整稿件。
+func (c *llmClient) generateText(ctx context.Context, cfg LLMConfig, system, user string) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, llmTextTimeout)
+	defer cancel()
+	payload := map[string]any{
+		"model": cfg.Model, "instructions": system,
+		"input": []map[string]string{{"role": "user", "content": user}},
+		"store": false, "stream": true,
+	}
+	resp, err := c.requestModel(ctx, http.MethodPost, "/responses", "text/event-stream", cfg, payload, system, user)
 	if err != nil {
 		return "", err
 	}
-	ctx, cancel := context.WithTimeout(ctx, llmChatTimeout)
-	defer cancel()
-
-	payload := map[string]any{
-		"model": cfg.Model,
-		"messages": []map[string]string{
-			{"role": "system", "content": system},
-			{"role": "user", "content": user},
-		},
-		"temperature": 0.7,
+	defer resp.Body.Close()
+	media, _, _ := strings.Cut(resp.Header.Get("Content-Type"), ";")
+	if !strings.EqualFold(strings.TrimSpace(media), "text/event-stream") {
+		logModelHTTPFailure("/responses", resp, cfg, system, user)
+		return "", errors.New("Responses 接口未返回 SSE 事件流，详情请查看 studio.log")
 	}
-	var out struct {
-		Choices []struct {
-			Message struct {
-				Content string `json:"content"`
-			} `json:"message"`
-		} `json:"choices"`
+	text, err := readTextStream(resp.Body)
+	if ctx.Err() != nil {
+		return "", modelRequestError(ctx, "读取文字流失败")
 	}
-	if err := c.doJSON(ctx, http.MethodPost, base+"/chat/completions", cfg, payload, &out); err != nil {
+	if err != nil {
+		var failure *streamFailure
+		var diagnostic []byte
+		if errors.As(err, &failure) {
+			diagnostic = failure.diagnostic
+		} else {
+			diagnostic, _ = json.Marshal(map[string]string{"message": err.Error()})
+		}
+		logUpstreamDiagnostic("/responses", resp, cfg, diagnostic, "application/json", system, user)
 		return "", err
 	}
-	if len(out.Choices) == 0 || strings.TrimSpace(out.Choices[0].Message.Content) == "" {
-		return "", errors.New("模型没有返回内容")
-	}
-	return out.Choices[0].Message.Content, nil
+	return text, nil
 }
 
 // listModels 拉取可选模型列表，供设置页下拉。
 func (c *llmClient) listModels(ctx context.Context, cfg LLMConfig) ([]string, error) {
-	base, err := normalizeBaseURL(cfg.BaseURL)
-	if err != nil {
-		return nil, err
-	}
 	ctx, cancel := context.WithTimeout(ctx, llmListTimeout)
 	defer cancel()
 
 	var out struct {
+		modelOutcome
 		Data []struct {
 			ID string `json:"id"`
 		} `json:"data"`
 	}
-	if err := c.doJSON(ctx, http.MethodGet, base+"/models", cfg, nil, &out); err != nil {
+	if err := c.doJSON(ctx, http.MethodGet, "/models", cfg, nil, &out); err != nil {
 		return nil, err
 	}
 	models := make([]string, 0, len(out.Data))
@@ -202,10 +241,6 @@ func (c *llmClient) listModels(ctx context.Context, cfg LLMConfig) ([]string, er
 // generateImage 调用 images/generations，返回图片字节。
 // 兼容两种返回：data[0].b64_json 或 data[0].url（部分服务商只回链接）。
 func (c *llmClient) generateImage(ctx context.Context, cfg LLMConfig, prompt string) ([]byte, error) {
-	base, err := normalizeBaseURL(cfg.BaseURL)
-	if err != nil {
-		return nil, err
-	}
 	ctx, cancel := context.WithTimeout(ctx, llmImageTimeout)
 	defer cancel()
 
@@ -215,12 +250,13 @@ func (c *llmClient) generateImage(ctx context.Context, cfg LLMConfig, prompt str
 		"n":      1,
 	}
 	var out struct {
+		modelOutcome
 		Data []struct {
 			B64JSON string `json:"b64_json"`
 			URL     string `json:"url"`
 		} `json:"data"`
 	}
-	if err := c.doJSON(ctx, http.MethodPost, base+"/images/generations", cfg, payload, &out); err != nil {
+	if err := c.doJSON(ctx, http.MethodPost, "/images/generations", cfg, payload, &out, prompt); err != nil {
 		return nil, err
 	}
 	if len(out.Data) == 0 {
@@ -242,12 +278,12 @@ func (c *llmClient) generateImage(ctx context.Context, cfg LLMConfig, prompt str
 		return data, nil
 	}
 	if item.URL != "" {
-		return c.downloadImage(ctx, item.URL)
+		return c.downloadImage(ctx, item.URL, cfg, prompt)
 	}
 	return nil, errors.New("生图接口返回中没有图片数据")
 }
 
-func (c *llmClient) downloadImage(ctx context.Context, rawURL string) ([]byte, error) {
+func (c *llmClient) downloadImage(ctx context.Context, rawURL string, cfg LLMConfig, prompt string) ([]byte, error) {
 	u, err := url.Parse(rawURL)
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" || u.User != nil {
 		return nil, errors.New("生图接口返回的图片地址无效")
@@ -262,7 +298,8 @@ func (c *llmClient) downloadImage(ctx context.Context, rawURL string) ([]byte, e
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("下载生成图片失败: HTTP %d", resp.StatusCode)
+		logModelHTTPFailure("image_download", resp, cfg, rawURL, prompt)
+		return nil, fmt.Errorf("下载生成图片失败: HTTP %d，详情请查看 studio.log", resp.StatusCode)
 	}
 	data, err := io.ReadAll(io.LimitReader(resp.Body, maxImageBytes+1))
 	if err != nil {
