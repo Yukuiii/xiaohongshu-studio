@@ -21,7 +21,7 @@ func scheduleContentLimit(publicationType string) int {
 }
 
 // composeScheduleDraft 仅读取历史并生成文字；超长时也返回原稿，供正式执行保存快照。
-func (s *AppServer) composeScheduleDraft(ctx context.Context, cfg LLMConfig, accountID, prompt, publicationType string) (composedDraft, error) {
+func (s *AppServer) composeScheduleDraft(ctx context.Context, cfg LLMConfig, accountID, prompt, publicationType string, imageCount int) (composedDraft, error) {
 	// 未选账号的试写不读取任何账号历史。
 	var notes []accounts.PublishedNote
 	if accountID != "" {
@@ -37,7 +37,7 @@ func (s *AppServer) composeScheduleDraft(ctx context.Context, cfg LLMConfig, acc
 	}
 	limit := scheduleContentLimit(publicationType)
 	system, err := renderPrompt(scheduleSystemTemplate, map[string]string{
-		"publication_type": publicationName, "title_limit": "20", "content_limit": strconv.Itoa(limit),
+		"publication_type": publicationName, "title_limit": "20", "content_limit": strconv.Itoa(limit), "image_count": strconv.Itoa(imageCount),
 	})
 	if err != nil {
 		return composedDraft{}, err
@@ -72,15 +72,21 @@ func (s *AppServer) composeScheduleDraft(ctx context.Context, cfg LLMConfig, acc
 	return draft, nil
 }
 
-// generateScheduleImage 为图文生成一张配图，不保存文件。
-func generateScheduleImage(ctx context.Context, cfg LLMConfig, draft composedDraft) ([]byte, error) {
-	prompt, err := renderPrompt(imagePromptTemplate, map[string]string{"title": draft.Title, "content": draft.Content, "image_prompt": draft.ImagePrompt})
+// generateScheduleImage 只生成指定位置的一张图片，不保存文件。
+func generateScheduleImage(ctx context.Context, cfg LLMConfig, draft composedDraft, number, total int) ([]byte, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	prompt, err := renderPrompt(imagePromptTemplate, map[string]string{
+		"title": draft.Title, "content": draft.Content, "image_prompt": draft.ImagePrompt,
+		"number": strconv.Itoa(number), "total": strconv.Itoa(total),
+	})
 	if err != nil {
 		return nil, err
 	}
 	data, err := newLLMClient().generateImage(ctx, cfg, prompt)
 	if err != nil {
-		return nil, fmt.Errorf("生成配图失败: %w", err)
+		return nil, fmt.Errorf("生成第 %d/%d 张配图失败: %w", number, total, err)
 	}
 	return data, nil
 }

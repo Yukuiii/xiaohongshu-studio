@@ -168,6 +168,27 @@ describe("桌面导航", () => {
     ]);
   });
 
+  it("计划页按服务端已保存的模型显示引导，不把未保存的设置算作已配置", async () => {
+    service([]);
+    render(<App />);
+    await navigatePage("settings");
+    for (const name of [/文字模型/, /生图模型/]) {
+      const group = within(screen.getByRole("group", { name }));
+      for (const [label, value] of [["接口地址", "https://example.test/v1"], ["API Key", "fixture-key"], ["模型名称", "fixture"]])
+        fireEvent.change(group.getByLabelText(label), { target: { value } });
+    }
+    await navigatePage("schedules");
+    const setup = await screen.findByRole("link", { name: "设置", exact: true });
+    expect(setup.parentElement).toHaveTextContent("请先到设置中配置文字模型和生图模型。");
+    expect(screen.queryByRole("link", { name: "添加账号" })).not.toBeInTheDocument();
+    await navigatePage("settings");
+    fireEvent.submit(document.querySelector("#settings-form"));
+    await screen.findByText("模型配置已保存到服务端，重启应用后可继续使用。");
+    await navigatePage("schedules");
+    expect(await screen.findByRole("link", { name: "添加账号" })).toHaveAttribute("href", "#accounts");
+    expect(screen.queryByRole("link", { name: "设置", exact: true })).not.toBeInTheDocument();
+  });
+
   it("每次从总览创建计划都打开新编辑器，直接导航不会打开", async () => {
     service([A]);
     render(<App />);

@@ -17,6 +17,67 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+type scheduledModelRequest struct {
+	Model, Instructions, Prompt, Authorization string
+	Image                                      bool
+}
+
+// 写稿和配图共用端点，只有显式声明并强制选择生图工具才接受配图请求。
+func scheduledModelHandler(t *testing.T, serve func(http.ResponseWriter, scheduledModelRequest)) http.HandlerFunc {
+	t.Helper()
+	return func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Model, Instructions string
+			Input               []struct {
+				Role    string
+				Content json.RawMessage
+			}
+			Tools      []struct{ Type string }
+			ToolChoice *struct{ Type string } `json:"tool_choice"`
+			Stream     bool
+			Store      *bool
+		}
+		badRequest := func(reason string) {
+			t.Errorf("模型请求不符合预期：%s", reason)
+			http.Error(w, reason, http.StatusBadRequest)
+		}
+		if r.Method != http.MethodPost || r.URL.Path != "/responses" || r.Header.Get("Accept") != "text/event-stream" {
+			badRequest("应使用 POST /responses 和 SSE")
+			return
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			badRequest(err.Error())
+			return
+		}
+		if body.Model == "" || body.Instructions == "" || !body.Stream || body.Store == nil || *body.Store || len(body.Input) != 1 || body.Input[0].Role != "user" {
+			badRequest("缺少模型、指令、用户输入或流式无存储设置")
+			return
+		}
+		req := scheduledModelRequest{Model: body.Model, Instructions: body.Instructions, Authorization: r.Header.Get("Authorization")}
+		if body.Tools != nil || body.ToolChoice != nil {
+			if len(body.Tools) != 1 || body.Tools[0].Type != "image_generation" || body.ToolChoice == nil || body.ToolChoice.Type != "image_generation" {
+				badRequest("tools 和 tool_choice 必须同时指定 image_generation")
+				return
+			}
+			var parts []struct{ Type, Text string }
+			if json.Unmarshal(body.Input[0].Content, &parts) != nil || len(parts) != 1 || parts[0].Type != "input_text" || parts[0].Text == "" {
+				badRequest("配图输入应为单个非空 input_text")
+				return
+			}
+			req.Image, req.Prompt = true, parts[0].Text
+		} else if json.Unmarshal(body.Input[0].Content, &req.Prompt) != nil || req.Prompt == "" {
+			badRequest("写稿输入应为非空文本")
+			return
+		}
+		serve(w, req)
+	}
+}
+
+func writeScheduledImageFixture(w http.ResponseWriter, result string) {
+	w.Header().Set("Content-Type", "text/event-stream")
+	fmt.Fprintf(w, `data: {"type":"response.completed","response":{"status":"completed","output":[{"type":"image_generation_call","status":"completed","result":%q}]}}`+"\n\n", result)
+}
+
 func previewRequest(t *testing.T, router http.Handler, accountID, prompt, publicationType string) *httptest.ResponseRecorder {
 	t.Helper()
 	body, err := json.Marshal(map[string]string{"account_id": accountID, "prompt": prompt, "publication_type": publicationType})
@@ -37,17 +98,14 @@ func TestSchedulePreviewUnboundAccountIsReadOnly(t *testing.T) {
 	before, err := manager.store.LoadProtection(account.ID)
 	require.NoError(t, err)
 	var images, texts atomic.Int32
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/responses":
-			texts.Add(1)
-			writeTextFixture(w, "{\"title\":\"标题\",\"content\":\"正文\"}")
-		case "/images/generations":
+	upstream := httptest.NewServer(scheduledModelHandler(t, func(w http.ResponseWriter, req scheduledModelRequest) {
+		if req.Image {
 			images.Add(1)
-			fmt.Fprint(w, `{"data":[{"b64_json":"bm90IGFuIGltYWdl"}]}`)
-		default:
-			t.Errorf("意外请求 %s", r.URL.Path)
+			writeScheduledImageFixture(w, "bm90IGFuIGltYWdl")
+			return
 		}
+		texts.Add(1)
+		writeTextFixture(w, `{"title":"标题","content":"正文"}`)
 	}))
 	defer upstream.Close()
 	cfg := LLMConfig{BaseURL: upstream.URL, APIKey: "test", Model: "test"}
@@ -96,35 +154,26 @@ func TestSchedulePreviewUnboundAccountIsReadOnly(t *testing.T) {
 func TestSchedulePreviewWithoutAccount(t *testing.T) {
 	cover := base64.StdEncoding.EncodeToString(testPNG(t))
 	var texts, images atomic.Int32
-	model := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/responses":
-			texts.Add(1)
-			var req struct {
-				Input        []struct{ Role, Content string }
-				Instructions string
-			}
-			if err := json.NewDecoder(r.Body).Decode(&req); err != nil || len(req.Input) != 1 || req.Input[0].Role != "user" || req.Instructions == "" {
-				t.Error("无账号试写没有发送预期的写作请求")
-				http.Error(w, "bad request", 400)
-				return
-			}
-			_, block, _ := strings.Cut(req.Input[0].Content, "```json\n")
-			block, _, _ = strings.Cut(block, "\n```")
-			var input struct {
-				Prompt string
-				Recent json.RawMessage `json:"recent_notes"`
-			}
-			if json.Unmarshal([]byte(block), &input) != nil || input.Prompt != "早餐教程" || string(input.Recent) != "[]" {
-				t.Error("无账号试写应只使用当前提示词和空历史")
-			}
-			writeTextFixture(w, "{\"title\":\"早餐示例\",\"content\":\"步骤\"}")
-		case "/images/generations":
+	model := httptest.NewServer(scheduledModelHandler(t, func(w http.ResponseWriter, req scheduledModelRequest) {
+		if req.Image {
 			images.Add(1)
-			fmt.Fprintf(w, `{"data":[{"b64_json":%q}]}`, cover)
-		default:
-			http.NotFound(w, r)
+			if !strings.Contains(req.Prompt, "早餐示例") {
+				t.Error("配图提示词缺少笔记标题")
+			}
+			writeScheduledImageFixture(w, cover)
+			return
 		}
+		texts.Add(1)
+		_, block, _ := strings.Cut(req.Prompt, "```json\n")
+		block, _, _ = strings.Cut(block, "\n```")
+		var input struct {
+			Prompt string
+			Recent json.RawMessage `json:"recent_notes"`
+		}
+		if json.Unmarshal([]byte(block), &input) != nil || input.Prompt != "早餐教程" || string(input.Recent) != "[]" {
+			t.Error("无账号试写应只使用当前提示词和空历史")
+		}
+		writeTextFixture(w, `{"title":"早餐示例","content":"步骤"}`)
 	}))
 	defer model.Close()
 	cfg := LLMConfig{BaseURL: model.URL, Model: "fixture", APIKey: "fixture"}
@@ -138,20 +187,30 @@ func TestSchedulePreviewWithoutAccount(t *testing.T) {
 		require.Equal(t, http.StatusOK, r.Code, r.Body.String())
 		var result struct {
 			Data struct {
-				Title string
-				Cover string `json:"image_data_url"`
+				Title  string
+				Images []string `json:"image_data_urls"`
 			}
 		}
 		require.NoError(t, json.Unmarshal(r.Body.Bytes(), &result))
 		require.Equal(t, "早餐示例", result.Data.Title)
 		if kind == "image" {
-			require.Equal(t, "data:image/png;base64,"+cover, result.Data.Cover)
+			require.Equal(t, []string{"data:image/png;base64," + cover}, result.Data.Images)
 		} else {
-			require.Empty(t, result.Data.Cover)
+			require.Empty(t, result.Data.Images)
 		}
 	}
 	require.EqualValues(t, 2, texts.Load())
 	require.EqualValues(t, 1, images.Load())
+}
+
+func TestSchedulePreviewRejectsInvalidImageCountBeforeGeneration(t *testing.T) {
+	router := setupRoutes(NewAppServer(nil, "task-token"))
+	for _, count := range []string{"-1", "10", "1.5"} {
+		body := fmt.Sprintf(`{"prompt":"早餐","publication_type":"image","image_count":%s}`, count)
+		r := taskHTTPRequest(t, router, newTaskHTTPRequest("POST", "/api/v1/schedules/preview", "", "", body))
+		require.Equal(t, http.StatusBadRequest, r.Code)
+		require.Contains(t, r.Body.String(), "INVALID_SCHEDULE")
+	}
 }
 
 func TestSchedulePreviewCancelsModelRequest(t *testing.T) {

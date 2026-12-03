@@ -95,6 +95,7 @@ func (s *AppServer) previewScheduleHandler(c *gin.Context) {
 		AccountID       string `json:"account_id"`
 		Prompt          string `json:"prompt"`
 		PublicationType string `json:"publication_type"`
+		ImageCount      int    `json:"image_count"`
 	}
 	if !bindScheduleJSON(c, &input) {
 		return
@@ -107,8 +108,9 @@ func (s *AppServer) previewScheduleHandler(c *gin.Context) {
 	if input.PublicationType == "" {
 		input.PublicationType = "image"
 	}
-	if input.PublicationType != "image" && input.PublicationType != "long_text" {
-		respondError(c, http.StatusBadRequest, "INVALID_SCHEDULE", "发布类型必须是 image 或 long_text", nil)
+	count, err := accounts.NormalizeScheduleImageCount(input.PublicationType, input.ImageCount)
+	if err != nil {
+		respondScheduleError(c, err)
 		return
 	}
 	if input.AccountID != "" {
@@ -126,23 +128,23 @@ func (s *AppServer) previewScheduleHandler(c *gin.Context) {
 		return
 	}
 	ctx := c.Request.Context()
-	draft, err := s.composeScheduleDraft(ctx, cfg, input.AccountID, input.Prompt, input.PublicationType)
+	draft, err := s.composeScheduleDraft(ctx, cfg, input.AccountID, input.Prompt, input.PublicationType, count)
 	if err != nil {
 		respondAIError(c, err)
 		return
 	}
 	result := gin.H{"title": draft.Title, "content": draft.Content, "tags": draft.Tags}
-	if input.PublicationType == "image" {
-		data, err := generateScheduleImage(ctx, imageConfig, draft)
-		if err != nil {
-			respondAIError(c, err)
-			return
+	if count > 0 {
+		urls := make([]string, 0, count)
+		for i := 1; i <= count; i++ {
+			data, err := generateScheduleImage(ctx, imageConfig, draft, i, count)
+			if err != nil {
+				respondAIError(c, err)
+				return
+			}
+			urls = append(urls, "data:"+http.DetectContentType(data)+";base64,"+base64.StdEncoding.EncodeToString(data))
 		}
-		if _, err := imageExtension(data); err != nil {
-			respondAIError(c, err)
-			return
-		}
-		result["image_data_url"] = "data:" + http.DetectContentType(data) + ";base64," + base64.StdEncoding.EncodeToString(data)
+		result["image_data_urls"] = urls
 	}
 	c.Header("Cache-Control", "no-store")
 	respondSuccess(c, result, "试写完成，未发布")

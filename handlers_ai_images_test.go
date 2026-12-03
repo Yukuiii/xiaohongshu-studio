@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"image"
 	"image/png"
-	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -25,8 +24,13 @@ func workbenchTestRouter() *gin.Engine {
 
 func testPNG(t *testing.T) []byte {
 	t.Helper()
+	return testPNGWidth(t, 2)
+}
+
+func testPNGWidth(t *testing.T, width int) []byte {
+	t.Helper()
 	var b bytes.Buffer
-	if err := png.Encode(&b, image.NewRGBA(image.Rect(0, 0, 2, 2))); err != nil {
+	if err := png.Encode(&b, image.NewRGBA(image.Rect(0, 0, width, 2))); err != nil {
 		t.Fatal(err)
 	}
 	return b.Bytes()
@@ -112,16 +116,5 @@ func TestAIRequestRejectsOversizeAndTrailingJSON(t *testing.T) {
 		if bytes.Contains(rec.Body.Bytes(), []byte(strings.Repeat("x", 100))) {
 			t.Fatal("reflected request body")
 		}
-	}
-}
-
-func TestGeneratedImageDownloadLimit(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		io.CopyN(w, strings.NewReader(strings.Repeat("x", maxImageBytes+1)), maxImageBytes+1)
-	}))
-	defer server.Close()
-	req := httptest.NewRequest(http.MethodGet, "/", nil)
-	if _, err := newLLMClient().downloadImage(req.Context(), server.URL, LLMConfig{}, ""); err == nil || !strings.Contains(err.Error(), "10MiB") {
-		t.Fatalf("download limit missing: %v", err)
 	}
 }

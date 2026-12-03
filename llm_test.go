@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -182,41 +181,16 @@ func TestLLMResponseLimitsAndMalformedJSON(t *testing.T) {
 	}
 }
 
-func TestLLMImageFormatsAndModels(t *testing.T) {
-	image := []byte("download bytes are validated when saved")
-	for _, mode := range []string{"b64", "url"} {
-		var server *httptest.Server
-		server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			switch r.URL.Path {
-			case "/models":
-				io.WriteString(w, `{"data":[{"id":"z"},{"id":"a"}]}`)
-			case "/images/generations":
-				var req map[string]any
-				json.NewDecoder(r.Body).Decode(&req)
-				if req["prompt"] != "flowers" || req["model"] != "image-test" {
-					t.Error("image request lost prompt/model")
-				}
-				item := map[string]string{"b64_json": base64.StdEncoding.EncodeToString(image)}
-				if mode == "url" {
-					item = map[string]string{"url": server.URL + "/picture?signature=ok"}
-				}
-				json.NewEncoder(w).Encode(map[string]any{"data": []any{item}})
-			case "/picture":
-				if r.Header.Get("Authorization") != "" {
-					t.Error("image download leaked model key")
-				}
-				w.Write(image)
-			}
-		}))
-		cfg := LLMConfig{BaseURL: server.URL, APIKey: "secret", Model: "image-test"}
-		got, err := newLLMClient().generateImage(context.Background(), cfg, "flowers")
-		if err != nil || string(got) != string(image) {
-			t.Fatalf("%s image: %v", mode, err)
+func TestLLMModelListWithResponsesURL(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/models" || r.Method != http.MethodGet {
+			t.Error("读取模型列表不应调用 Responses")
 		}
-		models, err := newLLMClient().listModels(context.Background(), cfg)
-		if err != nil || strings.Join(models, ",") != "a,z" {
-			t.Fatalf("models: %v %v", models, err)
-		}
-		server.Close()
+		io.WriteString(w, `{"data":[{"id":"z"},{"id":"a"}]}`)
+	}))
+	defer server.Close()
+	models, err := newLLMClient().listModels(t.Context(), LLMConfig{BaseURL: server.URL + "/v1/responses"})
+	if err != nil || strings.Join(models, ",") != "a,z" {
+		t.Fatalf("模型列表错误: %v %v", models, err)
 	}
 }

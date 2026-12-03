@@ -76,11 +76,13 @@ export default function Settings({ config, active = true }) {
               placeholder={
                 kind === "text"
                   ? "https://api.openai.com/v1"
-                  : "支持图片生成的兼容接口地址"
+                  : "支持 Responses 生图工具的接口地址"
               }
               disabled={config.busy}
             />
-            {kind === "text" && <p className="helper">试写和定时写稿只使用流式 Responses API。可填写基础地址或完整的 /responses 端点。</p>}
+            <p className="helper">{kind === "text"
+              ? "试写和定时写稿只使用流式 Responses API。可填写基础地址或完整的 /responses 端点。"
+              : "图文配图通过流式 Responses 的 image_generation 工具生成。可与文字模型使用同一渠道，长文不调用此配置。"}</p>
             <label htmlFor={`${kind}-key`}>API Key</label>
             <input
               type="password"

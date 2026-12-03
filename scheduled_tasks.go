@@ -185,7 +185,9 @@ func (m *ScheduleManager) syncPublication(ctx context.Context, run accounts.Sche
 
 func (m *ScheduleManager) run(parent context.Context, run accounts.ScheduleRun) {
 	defer m.active.Done()
-	ctx, cancel := context.WithTimeout(parent, m.timeout)
+	// 逐张生图，每增加一张就为这次执行多预留一次生图超时。
+	extraImages := max(0, run.Snapshot.ImageCount-1)
+	ctx, cancel := context.WithTimeout(parent, m.timeout+time.Duration(extraImages)*llmImageTimeout)
 	defer cancel()
 	var executionErr error
 	defer func() {
@@ -236,7 +238,7 @@ func (m *ScheduleManager) createPublication(ctx context.Context, run *accounts.S
 	if err := store.UpdateScheduleRun(ctx, run.ID, runProgress(*run, "composing")); err != nil {
 		return err
 	}
-	draft, generationErr := m.server.composeScheduleDraft(ctx, cfg, run.AccountID, job.Prompt, job.PublicationType)
+	draft, generationErr := m.server.composeScheduleDraft(ctx, cfg, run.AccountID, job.Prompt, job.PublicationType, job.ImageCount)
 	if draft.Title != "" {
 		run.Title, run.Content, run.Tags = draft.Title, draft.Content, draft.Tags
 		run.ImagePrompt = draft.ImagePrompt
@@ -255,20 +257,22 @@ func (m *ScheduleManager) createPublication(ctx context.Context, run *accounts.S
 		if err := store.UpdateScheduleRun(ctx, run.ID, runProgress(*run, "imaging")); err != nil {
 			return err
 		}
-		data, err := generateScheduleImage(ctx, imageConfig, draft)
-		if err != nil {
-			return err
+		for i := 1; i <= job.ImageCount; i++ {
+			data, err := generateScheduleImage(ctx, imageConfig, draft, i, job.ImageCount)
+			if err != nil {
+				return err
+			}
+			image, err := saveAccountImage(data, "定时任务配图", run.AccountID)
+			if err != nil {
+				return fmt.Errorf("保存第 %d 张配图失败: %w", i, err)
+			}
+			run.Images = append(run.Images, image.ID)
+			if err := store.UpdateScheduleRun(ctx, run.ID, runProgress(*run, "imaging")); err != nil {
+				_ = os.Remove(image.Path)
+				return err
+			}
+			imagePaths = append(imagePaths, image.Path)
 		}
-		image, err := saveAccountImage(data, "定时任务配图", run.AccountID)
-		if err != nil {
-			return fmt.Errorf("保存配图失败: %w", err)
-		}
-		run.Images = []string{image.ID}
-		if err := store.UpdateScheduleRun(ctx, run.ID, runProgress(*run, "imaging")); err != nil {
-			_ = os.Remove(image.Path)
-			return err
-		}
-		imagePaths = []string{image.Path}
 	}
 	if err := ctx.Err(); err != nil {
 		return err

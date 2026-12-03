@@ -3,7 +3,6 @@ package main
 import (
 	"bytes"
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -15,7 +14,7 @@ import (
 	"time"
 )
 
-// 文字生成使用 Responses API，生图与模型列表使用各自的兼容端点。
+// 写稿和配图均使用流式 Responses，模型列表使用 /models。
 
 // LLMConfig 一次模型调用所需的配置。
 type LLMConfig struct {
@@ -97,8 +96,26 @@ func (o modelOutcome) checkOutcome() error {
 	return nil
 }
 
+type modelOperation string
+
+const (
+	textGeneration  modelOperation = "text_generation"
+	imageGeneration modelOperation = "image_generation"
+	modelList       modelOperation = "list_models"
+)
+
+func (op modelOperation) endpoint() string {
+	switch op {
+	case textGeneration, imageGeneration:
+		return "/responses"
+	case modelList:
+		return "/models"
+	}
+	return ""
+}
+
 // requestModel 只接受固定端点，成功时由调用者关闭响应体。
-func (c *llmClient) requestModel(ctx context.Context, method, route, accept string, cfg LLMConfig, payload any, sensitive ...string) (*http.Response, error) {
+func (c *llmClient) requestModel(ctx context.Context, method string, op modelOperation, accept string, cfg LLMConfig, payload any, sensitive ...string) (*http.Response, error) {
 	base, err := normalizeBaseURL(cfg.BaseURL)
 	if err != nil {
 		return nil, err
@@ -112,6 +129,10 @@ func (c *llmClient) requestModel(ctx context.Context, method, route, accept stri
 		body = bytes.NewReader(buf)
 	}
 
+	route := op.endpoint()
+	if route == "" {
+		return nil, errors.New("未知模型调用类型")
+	}
 	req, err := http.NewRequestWithContext(ctx, method, base+route, body)
 	if err != nil {
 		return nil, errors.New("无法构造模型请求")
@@ -128,15 +149,15 @@ func (c *llmClient) requestModel(ctx context.Context, method, route, accept stri
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		defer resp.Body.Close()
-		logModelHTTPFailure(route, resp, cfg, sensitive...)
+		logModelHTTPFailure(op, resp, cfg, sensitive...)
 		return nil, fmt.Errorf("模型接口返回 HTTP %d，详情请查看 studio.log", resp.StatusCode)
 	}
 
 	return resp, nil
 }
 
-func (c *llmClient) doJSON(ctx context.Context, method, route string, cfg LLMConfig, payload any, out interface{ checkOutcome() error }, sensitive ...string) error {
-	resp, err := c.requestModel(ctx, method, route, "application/json", cfg, payload, sensitive...)
+func (c *llmClient) doJSON(ctx context.Context, method string, op modelOperation, cfg LLMConfig, payload any, out interface{ checkOutcome() error }, sensitive ...string) error {
+	resp, err := c.requestModel(ctx, method, op, "application/json", cfg, payload, sensitive...)
 	if err != nil {
 		return err
 	}
@@ -152,18 +173,18 @@ func (c *llmClient) doJSON(ctx context.Context, method, route string, cfg LLMCon
 		return errors.New("模型接口未返回有效 JSON")
 	}
 	if err := out.checkOutcome(); err != nil {
-		logUpstreamError(route, resp, cfg, data, sensitive...)
+		logUpstreamError(op, resp, cfg, data, sensitive...)
 		return err
 	}
 	return nil
 }
 
-func logModelHTTPFailure(route string, resp *http.Response, cfg LLMConfig, sensitive ...string) {
+func logModelHTTPFailure(op modelOperation, resp *http.Response, cfg LLMConfig, sensitive ...string) {
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxDiagnosticBody+1))
 	if err != nil || len(body) > maxDiagnosticBody {
 		body = nil
 	}
-	logUpstreamError(route, resp, cfg, body, sensitive...)
+	logUpstreamError(op, resp, cfg, body, sensitive...)
 }
 
 // 不回显上游正文、URL 或网络错误，避免服务商将密钥带回响应。
@@ -183,19 +204,24 @@ func (c *llmClient) generateText(ctx context.Context, cfg LLMConfig, system, use
 		"input": []map[string]string{{"role": "user", "content": user}},
 		"store": false, "stream": true,
 	}
-	resp, err := c.requestModel(ctx, http.MethodPost, "/responses", "text/event-stream", cfg, payload, system, user)
+	text, err := c.streamResponse(ctx, cfg, textGeneration, payload, make(textStream), maxLLMResponseBytes, system, user)
+	return string(text), err
+}
+
+func (c *llmClient) streamResponse(ctx context.Context, cfg LLMConfig, op modelOperation, payload any, output streamOutput, limit int64, sensitive ...string) ([]byte, error) {
+	resp, err := c.requestModel(ctx, http.MethodPost, op, "text/event-stream", cfg, payload, sensitive...)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	defer resp.Body.Close()
 	media, _, _ := strings.Cut(resp.Header.Get("Content-Type"), ";")
 	if !strings.EqualFold(strings.TrimSpace(media), "text/event-stream") {
-		logModelHTTPFailure("/responses", resp, cfg, system, user)
-		return "", errors.New("Responses 接口未返回 SSE 事件流，详情请查看 studio.log")
+		logModelHTTPFailure(op, resp, cfg, sensitive...)
+		return nil, errors.New("Responses 接口未返回 SSE 事件流，详情请查看 studio.log")
 	}
-	text, err := readTextStream(resp.Body)
+	result, err := readResponseStream(resp.Body, output, limit)
 	if ctx.Err() != nil {
-		return "", modelRequestError(ctx, "读取文字流失败")
+		return nil, modelRequestError(ctx, "读取模型事件流失败")
 	}
 	if err != nil {
 		var failure *streamFailure
@@ -205,10 +231,10 @@ func (c *llmClient) generateText(ctx context.Context, cfg LLMConfig, system, use
 		} else {
 			diagnostic, _ = json.Marshal(map[string]string{"message": err.Error()})
 		}
-		logUpstreamDiagnostic("/responses", resp, cfg, diagnostic, "application/json", system, user)
-		return "", err
+		logUpstreamDiagnostic(op, resp, cfg, diagnostic, "application/json", sensitive...)
+		return nil, err
 	}
-	return text, nil
+	return result, nil
 }
 
 // listModels 拉取可选模型列表，供设置页下拉。
@@ -222,7 +248,7 @@ func (c *llmClient) listModels(ctx context.Context, cfg LLMConfig) ([]string, er
 			ID string `json:"id"`
 		} `json:"data"`
 	}
-	if err := c.doJSON(ctx, http.MethodGet, "/models", cfg, nil, &out); err != nil {
+	if err := c.doJSON(ctx, http.MethodGet, modelList, cfg, nil, &out); err != nil {
 		return nil, err
 	}
 	models := make([]string, 0, len(out.Data))
@@ -236,77 +262,4 @@ func (c *llmClient) listModels(ctx context.Context, cfg LLMConfig) ([]string, er
 	}
 	sort.Strings(models)
 	return models, nil
-}
-
-// generateImage 调用 images/generations，返回图片字节。
-// 兼容两种返回：data[0].b64_json 或 data[0].url（部分服务商只回链接）。
-func (c *llmClient) generateImage(ctx context.Context, cfg LLMConfig, prompt string) ([]byte, error) {
-	ctx, cancel := context.WithTimeout(ctx, llmImageTimeout)
-	defer cancel()
-
-	payload := map[string]any{
-		"model":  cfg.Model,
-		"prompt": prompt,
-		"n":      1,
-	}
-	var out struct {
-		modelOutcome
-		Data []struct {
-			B64JSON string `json:"b64_json"`
-			URL     string `json:"url"`
-		} `json:"data"`
-	}
-	if err := c.doJSON(ctx, http.MethodPost, "/images/generations", cfg, payload, &out, prompt); err != nil {
-		return nil, err
-	}
-	if len(out.Data) == 0 {
-		return nil, errors.New("生图接口没有返回图片")
-	}
-
-	item := out.Data[0]
-	if item.B64JSON != "" {
-		if base64.StdEncoding.DecodedLen(len(item.B64JSON)) > maxImageBytes+2 {
-			return nil, errors.New("图片超过 10MiB 上限")
-		}
-		data, err := base64.StdEncoding.DecodeString(item.B64JSON)
-		if err != nil {
-			return nil, fmt.Errorf("解析生图结果失败: %w", err)
-		}
-		if len(data) > maxImageBytes {
-			return nil, errors.New("图片超过 10MiB 上限")
-		}
-		return data, nil
-	}
-	if item.URL != "" {
-		return c.downloadImage(ctx, item.URL, cfg, prompt)
-	}
-	return nil, errors.New("生图接口返回中没有图片数据")
-}
-
-func (c *llmClient) downloadImage(ctx context.Context, rawURL string, cfg LLMConfig, prompt string) ([]byte, error) {
-	u, err := url.Parse(rawURL)
-	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" || u.User != nil {
-		return nil, errors.New("生图接口返回的图片地址无效")
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
-	if err != nil {
-		return nil, errors.New("无法构造图片下载请求")
-	}
-	resp, err := c.client.Do(req)
-	if err != nil {
-		return nil, modelRequestError(ctx, "下载生成图片失败")
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		logModelHTTPFailure("image_download", resp, cfg, rawURL, prompt)
-		return nil, fmt.Errorf("下载生成图片失败: HTTP %d，详情请查看 studio.log", resp.StatusCode)
-	}
-	data, err := io.ReadAll(io.LimitReader(resp.Body, maxImageBytes+1))
-	if err != nil {
-		return nil, modelRequestError(ctx, "下载生成图片失败")
-	}
-	if len(data) > maxImageBytes {
-		return nil, errors.New("图片超过 10MiB 上限")
-	}
-	return data, nil
 }

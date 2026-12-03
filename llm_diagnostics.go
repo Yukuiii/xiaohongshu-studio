@@ -23,23 +23,23 @@ var (
 	diagnosticPlainError = regexp.MustCompile(`(?i)\b(error|failed|failure|invalid|unsupported|unavailable|unauthorized|forbidden|denied|exceeded|timeout|timed out|bad gateway|bad request|not found|too many requests)\b|错误|失败|不可用|超时|不足|无可用`)
 )
 
-func logUpstreamError(route string, resp *http.Response, cfg LLMConfig, body []byte, sensitive ...string) {
+func logUpstreamError(op modelOperation, resp *http.Response, cfg LLMConfig, body []byte, sensitive ...string) {
 	media := ""
 	if resp != nil {
 		media = resp.Header.Get("Content-Type")
 	}
-	logUpstreamDiagnostic(route, resp, cfg, body, media, sensitive...)
+	logUpstreamDiagnostic(op, resp, cfg, body, media, sensitive...)
 }
 
 // SSE 的诊断来自事件中的 JSON，而非整个 HTTP 响应体。
-func logUpstreamDiagnostic(route string, resp *http.Response, cfg LLMConfig, body []byte, media string, sensitive ...string) {
+func logUpstreamDiagnostic(op modelOperation, resp *http.Response, cfg LLMConfig, body []byte, media string, sensitive ...string) {
 	// 只记录调用点标识，不记录实际请求地址。
-	switch route {
-	case "/responses", "/models", "/images/generations", "image_download":
-	default:
+	route := op.endpoint()
+	if route == "" {
+		op = "unknown"
 		route = "unknown"
 	}
-	fields := logrus.Fields{"endpoint": route}
+	fields := logrus.Fields{"endpoint": route, "operation": string(op)}
 	secrets := append([]string{cfg.APIKey}, sensitive...)
 	if resp != nil {
 		fields["http_status"] = resp.StatusCode

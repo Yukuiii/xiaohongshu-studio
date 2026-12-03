@@ -90,7 +90,7 @@ macOS 更新已安装 `.app`，Windows 沿用 NSIS 或 MSI 安装方式。账户
 - `accounts/`：独立浏览器 profile 与下载文件。
 - `studio.db`：账号元数据、模型配置、提示词、草稿、发布保护、任务及计划。
 - `uploads/`：上传与生成图片。
-- `studio.log`：当前启动的后端日志（重启时覆盖）。模型调用失败时搜索「模型上游请求失败」，可查看 `endpoint`、`http_status`、可安全提取的上游错误及 `request_id`（如有），用于和网关日志对照；不会转储请求头或完整响应。
+- `studio.log`：当前启动的后端日志（重启时覆盖）。模型调用失败时搜索「模型上游请求失败」，可查看 `endpoint`、`operation`（`text_generation` 为写稿，`image_generation` 为配图）、`http_status`、可安全提取的上游错误及 `request_id`（如有），用于和网关日志对照；不会转储请求头或完整响应。
 - `browser/current/`：仅 macOS，首次启动从内置 `chromium.tar.gz` 解压；Windows 使用安装目录的 `browser/`。
 
 宿主通过 cwd 指定数据根，源码构建的桌面程序也使用同一系统应用数据目录。退出应用后备份完整目录，勿只备份数据库或图片引用；不要提交密钥、登录资料或运行数据。

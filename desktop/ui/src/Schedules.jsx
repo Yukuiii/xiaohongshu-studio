@@ -6,6 +6,7 @@ import NotePreview from "./NotePreview.jsx";
 import Select from "./Select.jsx";
 import "./schedules.css";
 
+const trialProgress = { type: "busy", message: "正在试写…" };
 const weekdays = ["周日", "周一", "周二", "周三", "周四", "周五", "周六"];
 const statuses = { running: "执行中", publishing: "发布中", succeeded: "发布成功", failed: "执行失败", uncertain: "发布结果未知", skipped: "已跳过" };
 const stages = { searching: "准备创作", reading: "准备创作", composing: "撰写笔记", imaging: "生成配图", publishing: "发布笔记", finished: "已结束" };
@@ -24,7 +25,12 @@ const time = (value) => {
   const date = new Date(value);
   return Number.isNaN(date.getTime()) ? "—" : date.toLocaleString("zh-CN", { hour12: false });
 };
-const defaultTimezone = () => Intl.DateTimeFormat().resolvedOptions().timeZone || "Asia/Shanghai";
+const imageCounts = Array.from({ length: 9 }, (_, index) => index + 1);
+const savedCount = (count) => imageCounts.includes(count) ? count : 1;
+function computerTimezone() {
+  try { return Intl.DateTimeFormat().resolvedOptions().timeZone || ""; }
+  catch { return ""; }
+}
 
 function cadence(cron = "0 9 * * *") {
   const fields = cron.trim().split(/\s+/);
@@ -57,7 +63,8 @@ function ruleLabel(cron) {
 }
 function inputFor(schedule) {
   const { name = "", account_id, prompt, cron, timezone, enabled, publication_type = "image" } = schedule;
-  return { name, account_id, prompt, cron, timezone, enabled, publication_type };
+  return { name, account_id, prompt, cron, timezone, enabled, publication_type,
+    image_count: publication_type === "long_text" ? 0 : savedCount(schedule.image_count) };
 }
 const scheduleName = (schedule) => schedule.name || schedule.prompt?.slice(0, 30) || "未命名计划";
 
@@ -79,10 +86,10 @@ function NextRun({ api, token, cron, timezone }) {
     }, 250);
     return () => { clearTimeout(timer); request.abort(); };
   }, [api, token, cron, timezone]);
-  return <p className="schedule-next" aria-live="polite">启用后，下次自动创作并发布：{result || (cron && timezone ? "正在计算…" : "请填写执行规则和时区")}</p>;
+  return <p className="schedule-next" aria-live="polite">下次执行（启用后）：{result || (!timezone ? "无法读取时区，请检查系统时间设置后重新打开计划。" : cron ? "正在计算…" : "请填写执行规则")}</p>;
 }
 
-function TrialPreview({ api, token, prompt, account, publicationType, busy }) {
+function TrialPreview({ api, token, prompt, account, publicationType, imageCount, busy }) {
   const request = useRef(null);
   const [loading, setLoading] = useState(false);
   const [example, setExample] = useState(null);
@@ -97,7 +104,7 @@ function TrialPreview({ api, token, prompt, account, publicationType, busy }) {
     setError("");
     try {
       const data = await api("/schedules/preview", { method: "POST", token, signal: controller.signal,
-        body: { prompt: prompt.trim(), ...(account && { account_id: account.id }), publication_type: publicationType } });
+        body: { prompt: prompt.trim(), ...(account && { account_id: account.id }), publication_type: publicationType, image_count: imageCount } });
       if (!data?.title && !data?.content) throw new Error("服务未返回试写内容");
       if (!controller.signal.aborted) setExample(data);
     } catch (error) {
@@ -112,23 +119,40 @@ function TrialPreview({ api, token, prompt, account, publicationType, busy }) {
       <h3>试写预览</h3>
       <button type="button" className="button" disabled={busy || loading || !prompt.trim()} onClick={preview}>试写一篇</button>
     </div>
-    {loading && <p role="status">正在试写…</p>}
+    <ToastNotice active={loading} notice={trialProgress} />
     {error && <p role="alert" className="schedule-error">试写失败：{error}</p>}
     <NotePreview placeholder={!example} title={example?.title} content={example?.content} tags={example?.tags}
-      imageDataURL={example?.image_data_url} accountName={account?.name || "未选择账号"} publicationType={publicationType}
+      imageDataURLs={example?.image_data_urls} accountName={account?.name || "未选择账号"} publicationType={publicationType}
       caption={example ? "试写示例 · 未发布" : "排版占位 · 未生成"} />
     <p className="helper">{publicationType === "long_text" ? "试写长文只使用已配置的文字模型。" : "试写图文会调用已配置的文字模型和生图服务。"}试写不会发布，正式执行时会重新创作。不试写也能保存计划。</p>
   </aside>;
 }
 
-function ScheduleForm({ schedule, accounts, busy, api, token, active, onSave, onCancel }) {
+function missingModels(settings, type) {
+  if (!settings) return null;
+  const kinds = type === "image" ? ["text", "image"] : ["text"];
+  return kinds.filter((kind) => {
+    const config = settings[kind];
+    return !config?.base_url?.trim() || !config.model?.trim() || !config.has_api_key;
+  }).map((kind) => kind === "text" ? "文字模型" : "生图模型");
+}
+
+function SetupHint({ missing, needsAccount }) {
+  if (!missing) return null;
+  if (missing.length) return <p className="schedule-warning">请先到<a href="#settings">设置</a>中配置{missing.join("和")}。</p>;
+  return needsAccount ? <p className="schedule-warning">试写无需添加账号，保存计划请先<a href="#accounts">添加账号</a>。</p> : null;
+}
+
+function ScheduleForm({ schedule, accounts, settings, needsAccount, busy, api, token, active, onSave, onCancel }) {
   const [form, setForm] = useState(() => ({
-    name: "", account_id: accounts[0]?.id || "", prompt: "",
-    timezone: defaultTimezone(), publication_type: "image",
+    name: "", account_id: accounts[0]?.id || "", prompt: "", publication_type: "image",
     ...schedule, ...cadence(schedule?.cron),
+    timezone: schedule?.timezone || computerTimezone(), image_count: savedCount(schedule?.image_count),
   }));
   const cron = cronFor(form);
-  const timezone = form.timezone.trim();
+  const timezone = form.timezone;
+  const imageCount = form.publication_type === "long_text" ? 0 : form.image_count;
+  const missing = missingModels(settings, form.publication_type);
   const heading = useRef(null);
   useEffect(() => heading.current?.focus(), []);
   const change = (key, value) => setForm((previous) => ({ ...previous, [key]: value }));
@@ -140,9 +164,10 @@ function ScheduleForm({ schedule, accounts, busy, api, token, active, onSave, on
       <form onSubmit={(event) => {
         event.preventDefault();
         const enabled = event.nativeEvent.submitter?.value === "enable";
-        if (!account || !form.prompt.trim() || (enabled && unbound)) return;
+        if (!timezone || !account || !form.prompt.trim() || (enabled && unbound)) return;
         onSave({ ...inputFor(form), name: form.name.trim(), prompt: form.prompt.trim(), timezone, cron, enabled });
       }}>
+        <SetupHint missing={missing} needsAccount={needsAccount} />
         <fieldset disabled={Boolean(busy)} className="schedule-fields">
           <label htmlFor="schedule-prompt">创作提示词</label>
           <textarea id="schedule-prompt" required rows={4} aria-describedby="schedule-prompt-help" value={form.prompt} onChange={(event) => change("prompt", event.target.value)}
@@ -156,13 +181,18 @@ function ScheduleForm({ schedule, accounts, busy, api, token, active, onSave, on
               {accounts.map((item) => <option key={item.id} value={item.id}>{item.name}{item.user_id ? "" : "（尚未登录绑定）"}</option>)}
             </Select></div>
           </div>
-          <label htmlFor="schedule-publication-type">发布类型</label>
-          <Select id="schedule-publication-type" value={form.publication_type} onChange={(event) => change("publication_type", event.target.value)}>
-            <option value="image">图文 · 生成 1 张配图</option><option value="long_text">长文 · 原生文字排版</option>
-          </Select>
-          <p className="helper">{form.publication_type === "long_text" ? "使用平台原生长文文字排版卡片，不调用生图模型。" : "使用设置中已保存的生图模型生成 1 张图片，再发布图文。缺少模型配置时仍可保存，请在执行前补全设置。"}</p>
           <div className="schedule-form-grid">
-            <div><label htmlFor="schedule-timezone">时区</label><input id="schedule-timezone" required placeholder="Asia/Shanghai" value={form.timezone} onChange={(event) => change("timezone", event.target.value)} /></div>
+            <div><label htmlFor="schedule-publication-type">发布类型</label>
+              <Select id="schedule-publication-type" value={form.publication_type} onChange={(event) => change("publication_type", event.target.value)}>
+                <option value="image">图文</option><option value="long_text">长文 · 原生文字排版</option>
+              </Select></div>
+            {imageCount > 0 && <div><label htmlFor="schedule-image-count">配图张数</label>
+              <Select id="schedule-image-count" value={imageCount} onChange={(event) => change("image_count", Number(event.target.value))}>
+                {imageCounts.map((count) => <option key={count} value={count}>{count} 张</option>)}
+              </Select></div>}
+          </div>
+          <p className="helper">{imageCount ? `试写和正式发布都会生成 ${imageCount} 张配图。张数越多，通常耗时越长，费用也越高。` : "使用平台原生长文排版，不调用生图模型。"}</p>
+          <div className="schedule-form-grid">
             <div><label htmlFor="schedule-mode">执行频率</label><Select id="schedule-mode" value={form.mode} onChange={(event) => change("mode", event.target.value)}>
               <option value="daily">每天</option><option value="weekly">每周</option><option value="monthly">每月</option><option value="custom">自定义 Cron</option>
             </Select></div>
@@ -172,20 +202,19 @@ function ScheduleForm({ schedule, accounts, busy, api, token, active, onSave, on
           </div>
           {form.mode === "custom" && <><label htmlFor="schedule-cron">Cron 表达式</label><input id="schedule-cron" required value={form.cron} onChange={(event) => change("cron", event.target.value)} /><p className="helper">五个字段：分 时 日 月 星期。例如 0 9 * * 1-5 表示工作日 09:00。</p></>}
           {form.mode === "monthly" && <p className="helper">当月没有该日期时跳过该月。</p>}
-          <p className="helper">按所选时区执行。服务离线时错过的时间不会补发；失败或结果未知时不会自动重试。</p>
+          <p className="helper">服务离线时错过的时间不会补发；失败或结果未知时不会自动重试。</p>
           {active && <NextRun key={JSON.stringify([cron, timezone])} {...{ api, token, cron, timezone }} />}
-          {!account ? <p className="helper">未选择账号也能试写，不参考发布历史。保存计划时再选账号即可。</p>
-            : unbound && <p className="schedule-warning">此账号尚未登录绑定，可先保存为暂停，再到<a href="#accounts">账号页</a>完成登录。</p>}
+          {account && unbound && !missing?.length && <p className="schedule-warning">此账号尚未登录绑定，可先保存为暂停，再到<a href="#accounts">账号页</a>完成登录。</p>}
           <p className="schedule-consent">启用后将按提示词自动创作并发布，无需逐次审核。暂停保存不会安排发布。</p>
           <div className="button-group">
-            <button type="submit" value="pause" className="button" disabled={!account || !form.prompt.trim()}>保存为暂停</button>
-            <button type="submit" value="enable" className="button primary" disabled={unbound || !form.prompt.trim()}>保存并启用</button>
+            <button type="submit" value="pause" className="button" disabled={!timezone || !account || !form.prompt.trim()}>保存为暂停</button>
+            <button type="submit" value="enable" className="button primary" disabled={!timezone || unbound || !form.prompt.trim()}>保存并启用</button>
             <button type="button" className="button" onClick={onCancel}>取消编辑</button>
           </div>
         </fieldset>
       </form>
-      {active && <TrialPreview key={JSON.stringify([form.prompt, account?.id, form.publication_type])} api={api} token={token}
-        prompt={form.prompt} account={account} publicationType={form.publication_type} busy={Boolean(busy)} />}
+      {active && <TrialPreview key={JSON.stringify([form.prompt, account?.id, form.publication_type, imageCount])} api={api} token={token}
+        prompt={form.prompt} account={account} publicationType={form.publication_type} imageCount={imageCount} busy={Boolean(busy || missing?.length)} />}
     </section>
   );
 }
@@ -283,7 +312,8 @@ function ScheduleDetails({ schedules, schedule, api, token, drawer, onClose }) {
   );
 }
 
-function SchedulePage({ api, token, active, accounts, createRequest, consumedRequest }) {
+function SchedulePage({ api, token, active, accounts, accountsLoading, settings, createRequest, consumedRequest }) {
+  const needsAccount = !accountsLoading && !accounts.length;
   const schedules = useSchedules({ api, token, active });
   const [editor, setEditor] = useState(null);
   const [deleting, setDeleting] = useState("");
@@ -346,9 +376,9 @@ function SchedulePage({ api, token, active, accounts, createRequest, consumedReq
         <div className="button-group"><button className="button" type="button" disabled={schedules.loading || Boolean(schedules.busy)} onClick={schedules.refresh}>刷新</button><button className="button primary" type="button" disabled={Boolean(schedules.busy)} onClick={() => openEditor({})}>新增定时计划</button></div>
       </header>
       <ToastNotice active={active} notice={errorNotice} /><ToastNotice active={active} notice={schedules.notice} />
-      {!accounts.length && <p className="schedule-warning">配置好<a href="#settings">模型</a>即可无账号试写。要保存计划，请先<a href="#accounts">添加发布账号</a>。</p>}
-      {editor && <ScheduleForm key={editorVersion} api={api} token={token} active={active} schedule={editor.id ? editor : null} accounts={accounts} busy={schedules.busy} onSave={save} onCancel={() => setEditor(null)} />}
-      {!schedules.loading && !schedules.error && !schedules.schedules.length && <div className="card schedules-empty"><h2>还没有定时计划</h2><p className="muted">填写创作提示词和执行时间，模型将自动创作并发布。</p><p><a href="#accounts">管理发布账号</a> · <a href="#settings">配置文字模型</a></p></div>}
+      {editor ? <ScheduleForm key={editorVersion} api={api} token={token} active={active} schedule={editor.id ? editor : null} accounts={accounts} settings={settings} needsAccount={needsAccount} busy={schedules.busy} onSave={save} onCancel={() => setEditor(null)} />
+        : !schedules.loading && !schedules.error && <SetupHint missing={missingModels(settings, schedules.schedules.length ? null : "image")} needsAccount={needsAccount} />}
+      {!schedules.loading && !schedules.error && !schedules.schedules.length && <div className="card schedules-empty"><h2>还没有定时计划</h2><p className="muted">填写创作提示词和执行时间，模型将自动创作并发布。</p></div>}
       <div className={`schedule-layout${showDetail && !detailDrawer ? " has-detail" : ""}`}>
         <div className="schedule-list">
           {schedules.schedules.map((schedule) => {

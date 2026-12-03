@@ -725,6 +725,9 @@ label {
   color: var(--ink);
   margin: 20px 0 8px;
 }
+label[for] {
+  width: fit-content;
+}
 .required {
   color: var(--red);
 }

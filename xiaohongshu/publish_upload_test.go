@@ -1,10 +1,22 @@
 package xiaohongshu
 
 import (
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 )
+
+func TestUploadImagesRequiresEveryFileBeforeUpload(t *testing.T) {
+	dir := t.TempDir()
+	first := filepath.Join(dir, "cover.png")
+	if err := os.WriteFile(first, []byte("fixture"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	err := uploadImages(nil, []string{first, filepath.Join(dir, "missing.png")})
+	assert.ErrorContains(t, err, "第2张图片文件不可用")
+}
 
 func TestAcceptsImage(t *testing.T) {
 	cases := []struct {

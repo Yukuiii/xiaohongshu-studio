@@ -202,3 +202,9 @@ ALTER TABLE scheduled_jobs RENAME COLUMN keyword TO prompt;
 UPDATE scheduled_jobs SET prompt = prompt || char(10, 10) || instructions
   WHERE trim(instructions, char(9, 10, 11, 12, 13, 32)) <> '';
 ALTER TABLE scheduled_jobs DROP COLUMN instructions;
+
+-- schema version 9
+-- 旧图文计划默认一张配图，长文不配图；执行快照保留原文。
+ALTER TABLE scheduled_jobs ADD COLUMN image_count INTEGER NOT NULL DEFAULT 1
+  CHECK (image_count BETWEEN 0 AND 9);
+UPDATE scheduled_jobs SET image_count = 0 WHERE publication_type = 'long_text';

@@ -185,7 +185,8 @@ function DesktopShell({ config }) {
           aria-labelledby="schedules-title"
           hidden={page !== "schedules"}
         >
-          <Schedules api={api} token={token} active={page === "schedules"} accounts={accounts} createRequest={createRequest} />
+          <Schedules api={api} token={token} active={page === "schedules"} accounts={accounts} accountsLoading={manager.loading}
+            settings={config.settingsReady ? config.settings : null} createRequest={createRequest} />
         </section>
         <section
           className="page-view"

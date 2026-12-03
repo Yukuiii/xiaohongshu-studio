@@ -2,12 +2,11 @@ import { useState } from "react";
 import { StoredImage } from "./components.jsx";
 import "./note-preview.css";
 
-function StoredCover({ images, api, token, accountId }) {
+function CoverCarousel({ images, renderImage }) {
   const [index, setIndex] = useState(0);
   return (
     <div className="preview-cover">
-      <StoredImage key={images[index]} id={images[index]} api={api} token={token} accountId={accountId}
-        alt={`笔记配图 ${index + 1}`} figureClassName="note-preview-image" />
+      {renderImage(images[index], index)}
       {images.length > 1 && <div className="cover-controls">
         <button type="button" aria-label="预览上一张配图" onClick={() => setIndex((index + images.length - 1) % images.length)}>‹</button>
         <span aria-live="polite">{index + 1} / {images.length}</span>
@@ -17,9 +16,10 @@ function StoredCover({ images, api, token, accountId }) {
   );
 }
 
-export default function NotePreview({ title, content, tags, accountName, publicationType, images, api, token, accountId, imageDataURL, caption, placeholder = false }) {
+export default function NotePreview({ title, content, tags, accountName, publicationType, images, api, token, accountId, imageDataURLs, caption, placeholder = false }) {
   const longText = publicationType === "long_text";
-  const memoryImage = /^data:image\/(?:png|jpeg|webp|gif);base64,/i.test(imageDataURL || "");
+  const trialImages = !longText && Array.isArray(imageDataURLs) ? imageDataURLs.filter((url) =>
+    typeof url === "string" && /^data:image\/(?:png|jpeg|webp|gif);base64,/i.test(url)) : [];
   return (
     <figure className="note-preview" aria-label="只读笔记预览">
       <div className="phone">
@@ -28,8 +28,10 @@ export default function NotePreview({ title, content, tags, accountName, publica
           <span className="note-preview-author">{accountName || "发布账号"}</span>
           <span className="preview-follow">{publicationType === "video" ? "视频 · 历史" : longText ? "长文" : "图文"}</span>
         </div>
-        {memoryImage ? <div className="preview-cover"><img src={imageDataURL} alt="试写配图" /></div>
-          : images?.length > 0 && api && accountId ? <StoredCover key={JSON.stringify([token, accountId, images])} {...{ images, api, token, accountId }} />
+        {trialImages.length > 0 ? <CoverCarousel images={trialImages} renderImage={(src, index) =>
+          <img src={src} alt={trialImages.length === 1 ? "试写配图" : `试写配图 ${index + 1}`} />} />
+          : images?.length > 0 && api && accountId ? <CoverCarousel key={JSON.stringify([token, accountId, images])} images={images} renderImage={(id, index) =>
+            <StoredImage key={id} {...{ id, api, token, accountId }} alt={`笔记配图 ${index + 1}`} figureClassName="note-preview-image" />} />
           : placeholder && <div className="preview-cover"><div className="preview-placeholder">
             <span>把生活的灵感<br />装进一篇笔记</span>
             <small>{longText ? "长文试写不生成封面" : "试写后，这里会显示笔记封面"}</small>

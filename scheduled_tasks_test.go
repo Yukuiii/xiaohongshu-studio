@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -57,18 +58,22 @@ func awaitScheduleStatus(t *testing.T, server *AppServer, jobID, status string) 
 	return result
 }
 
-func TestSchedulePreviewAndRunUseSamePromptAndCover(t *testing.T) {
+func TestSchedulePreviewAndRunUseSamePromptAndImages(t *testing.T) {
+	images := [][]byte{testPNG(t), testPNGWidth(t, 3)}
 	var publications atomic.Int32
 	server, account, ctx := scheduleTestServer(t, func(_ context.Context, _ *accountRuntime, task accounts.PublishTask) (json.RawMessage, error) {
 		var request PublishRequest
 		if err := json.Unmarshal(task.Payload, &request); err != nil {
 			return nil, err
 		}
-		if request.Title != "早餐新思路" || request.Content != "提前准备早餐，留出从容的一刻。" || len(request.Images) != 1 {
-			return nil, errors.New("自动发布内容或单图设置不正确")
+		if request.Title != "早餐新思路" || request.Content != "提前准备早餐，留出从容的一刻。" || len(request.Images) != len(images) {
+			return nil, errors.New("自动发布内容或配图数不正确")
 		}
-		if _, err := os.Stat(request.Images[0]); err != nil {
-			return nil, err
+		for i, path := range request.Images {
+			data, err := os.ReadFile(path)
+			if err != nil || !bytes.Equal(data, images[i]) {
+				return nil, fmt.Errorf("第 %d 张发布配图内容不匹配", i+1)
+			}
 		}
 		publications.Add(1)
 		return json.Marshal(PublishResponse{Title: request.Title, Content: request.Content, Status: "发布完成"})
@@ -87,41 +92,27 @@ func TestSchedulePreviewAndRunUseSamePromptAndCover(t *testing.T) {
 	require.NoError(t, err)
 	var modelCalls atomic.Int32
 	var imageCalls atomic.Int32
-	imageData := base64.StdEncoding.EncodeToString(testPNG(t))
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/images/generations" {
-			var input struct {
-				N      int    `json:"n"`
-				Prompt string `json:"prompt"`
+	imageData := []string{base64.StdEncoding.EncodeToString(images[0]), base64.StdEncoding.EncodeToString(images[1])}
+	upstream := httptest.NewServer(scheduledModelHandler(t, func(w http.ResponseWriter, input scheduledModelRequest) {
+		if input.Image {
+			if input.Model != "image-test" || input.Authorization != "Bearer image-test-secret" || !strings.Contains(input.Prompt, "早餐新思路") {
+				t.Error("配图应使用独立模型和凭据，提示词应包含笔记标题")
 			}
-			if err := json.NewDecoder(r.Body).Decode(&input); err != nil || input.N != 1 || !strings.Contains(input.Prompt, "早餐新思路") {
-				t.Error("生图请求未包含笔记或图片数量不是1")
-				w.WriteHeader(400)
-				return
+			i := int(imageCalls.Add(1)-1) % len(images)
+			if !strings.Contains(input.Prompt, fmt.Sprintf("只生成第 %d 张", i+1)) {
+				t.Error("生图请求没有指定正确的图片序号")
 			}
-			imageCalls.Add(1)
-			json.NewEncoder(w).Encode(map[string]any{"data": []any{map[string]string{"b64_json": imageData}}})
+			writeScheduledImageFixture(w, imageData[i])
 			return
 		}
-		var input struct {
-			Instructions string                           `json:"instructions"`
-			Input        []struct{ Role, Content string } `json:"input"`
-		}
-		if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
-			t.Error(err)
-			w.WriteHeader(400)
-			return
-		}
-		if r.URL.Path != "/responses" || len(input.Input) != 1 || input.Input[0].Role != "user" || input.Instructions == "" {
-			t.Error("模型未收到系统和用户消息")
-			w.WriteHeader(400)
-			return
+		if input.Model != "test" || input.Authorization != "Bearer test-secret" {
+			t.Error("写稿应使用文字模型和凭据")
 		}
 		var request struct {
 			Prompt      string                   `json:"prompt"`
 			RecentNotes []accounts.PublishedNote `json:"recent_notes"`
 		}
-		_, rawInput, _ := strings.Cut(input.Input[0].Content, "```json\n")
+		_, rawInput, _ := strings.Cut(input.Prompt, "```json\n")
 		rawInput, _, _ = strings.Cut(rawInput, "\n```")
 		if err := json.Unmarshal([]byte(rawInput), &request); err != nil {
 			t.Error(err)
@@ -133,7 +124,7 @@ func TestSchedulePreviewAndRunUseSamePromptAndCover(t *testing.T) {
 			w.WriteHeader(400)
 			return
 		}
-		if strings.Contains(input.Instructions, "早餐") || strings.Contains(input.Input[0].Content, "test-secret") {
+		if strings.Contains(input.Instructions, "早餐") || strings.Contains(input.Prompt, "test-secret") {
 			t.Error("提示词或凭据越过提示词边界")
 			w.WriteHeader(400)
 			return
@@ -147,13 +138,15 @@ func TestSchedulePreviewAndRunUseSamePromptAndCover(t *testing.T) {
 	server.settings.data.Text = LLMConfig{BaseURL: upstream.URL, APIKey: "test-secret", Model: "test"}
 	server.settings.data.Image = LLMConfig{BaseURL: upstream.URL, APIKey: "image-test-secret", Model: "image-test"}
 	due := time.Now().UTC().Truncate(time.Minute).Add(time.Minute)
-	preview := previewRequest(t, setupRoutes(server), account.ID, testPlanPrompt, "image")
+	body, err := json.Marshal(map[string]any{"account_id": account.ID, "prompt": testPlanPrompt, "publication_type": "image", "image_count": 2})
+	require.NoError(t, err)
+	preview := taskHTTPRequest(t, setupRoutes(server), newTaskHTTPRequest("POST", "/api/v1/schedules/preview", "", "", string(body)))
 	require.Equal(t, http.StatusOK, preview.Code, preview.Body.String())
 	var result struct {
 		Data map[string]any `json:"data"`
 	}
 	require.NoError(t, json.Unmarshal(preview.Body.Bytes(), &result))
-	require.Equal(t, map[string]any{"title": "早餐新思路", "content": "提前准备早餐，留出从容的一刻。", "tags": []any{"早餐"}, "image_data_url": "data:image/png;base64," + imageData}, result.Data)
+	require.Equal(t, map[string]any{"title": "早餐新思路", "content": "提前准备早餐，留出从容的一刻。", "tags": []any{"早餐"}, "image_data_urls": []any{"data:image/png;base64," + imageData[0], "data:image/png;base64," + imageData[1]}}, result.Data)
 	require.Zero(t, publications.Load())
 	dir, err := imageStorageDir()
 	require.NoError(t, err)
@@ -161,19 +154,21 @@ func TestSchedulePreviewAndRunUseSamePromptAndCover(t *testing.T) {
 	_, totalTasks, err := server.accounts.store.ListPublishTasks(ctx, 1, 20)
 	require.NoError(t, err)
 	require.Equal(t, 1, totalTasks, "应只存在作为历史的那次发布")
-	job := testScheduledJob(t, server, account.ID, due)
+	job, err := server.accounts.store.CreateScheduledJob(ctx, accounts.ScheduledJobInput{Prompt: testPlanPrompt, AccountID: account.ID, Cron: "* * * * *", Timezone: "UTC", Enabled: true, ImageCount: 2}, due.Add(-time.Minute))
+	require.NoError(t, err)
 	require.NoError(t, server.schedules.tick(ctx, due))
 	run := awaitScheduleStatus(t, server, job.ID, "succeeded")
 	require.Equal(t, "早餐新思路", run.Title)
 	require.Equal(t, "提前准备早餐，留出从容的一刻。", run.Content)
 	require.Equal(t, []string{"早餐"}, run.Tags)
 	require.NotEmpty(t, run.PublishTaskID)
-	require.Len(t, run.Images, 1)
+	require.Len(t, run.Images, 2)
+	require.NotEqual(t, run.Images[0], run.Images[1])
 	require.JSONEq(t, `[]`, string(run.Sources))
 	require.Equal(t, testPlanPrompt, run.Snapshot.Prompt)
 	require.Equal(t, int32(2), modelCalls.Load())
 	require.Equal(t, int32(1), publications.Load())
-	require.Equal(t, int32(2), imageCalls.Load())
+	require.Equal(t, int32(4), imageCalls.Load())
 	require.NoError(t, server.schedules.tick(ctx, due))
 	_, total, err := server.accounts.store.ListScheduleRuns(ctx, job.ID, 1, 20)
 	require.NoError(t, err)
@@ -203,6 +198,44 @@ func TestScheduledModelFailureDoesNotPublish(t *testing.T) {
 	require.Zero(t, publications.Load())
 }
 
+func TestScheduledInterruptedImageStreamDoesNotPublish(t *testing.T) {
+	server, account, ctx := scheduleTestServer(t, func(context.Context, *accountRuntime, accounts.PublishTask) (json.RawMessage, error) {
+		t.Error("配图流中断后不应发布")
+		return nil, errors.New("不应发布")
+	})
+	png := base64.StdEncoding.EncodeToString(testPNG(t))
+	var imageCalls atomic.Int32
+	upstream := httptest.NewServer(scheduledModelHandler(t, func(w http.ResponseWriter, req scheduledModelRequest) {
+		if !req.Image {
+			writeTextFixture(w, `{"title":"早餐示例","content":"步骤"}`)
+			return
+		}
+		if imageCalls.Add(1) == 1 {
+			writeScheduledImageFixture(w, png)
+			return
+		}
+		// 第二张的流在 response.completed 之前结束，不能只发布封面。
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprintf(w, `data: {"type":"response.output_item.done","output_index":0,"item":{"type":"image_generation_call","status":"completed","result":%q}}`+"\n\n", png)
+	}))
+	defer upstream.Close()
+	cfg := LLMConfig{BaseURL: upstream.URL, APIKey: "test", Model: "test"}
+	server.settings = &settingsStore{data: modelSettings{Text: cfg, Image: cfg}}
+	due := time.Now().UTC().Truncate(time.Minute).Add(time.Minute)
+	job, err := server.accounts.store.CreateScheduledJob(ctx, accounts.ScheduledJobInput{Prompt: testPlanPrompt, AccountID: account.ID, Cron: "* * * * *", Timezone: "UTC", Enabled: true, ImageCount: 3}, due.Add(-time.Minute))
+	require.NoError(t, err)
+	require.NoError(t, server.schedules.tick(ctx, due))
+	run := awaitScheduleStatus(t, server, job.ID, "failed")
+	require.EqualValues(t, 2, imageCalls.Load())
+	require.Contains(t, run.Error, "第 2/3 张")
+	require.Equal(t, "早餐示例", run.Title)
+	require.Len(t, run.Images, 1, "仅保留已记录的封面供核对")
+	require.Empty(t, run.PublishTaskID)
+	_, total, err := server.accounts.store.ListPublishTasks(ctx, 1, 20)
+	require.NoError(t, err)
+	require.Zero(t, total)
+}
+
 func TestScheduledRejectedDraftRetainsSnapshot(t *testing.T) {
 	for _, tc := range []struct {
 		name, kind, title, content, reason string
@@ -217,8 +250,8 @@ func TestScheduledRejectedDraftRetainsSnapshot(t *testing.T) {
 				return nil, errors.New("不应发布")
 			})
 			draft := composedDraft{Title: tc.title, Content: tc.content, Tags: []string{"话"}, ImagePrompt: "创意"}
-			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if r.URL.Path != "/responses" {
+			upstream := httptest.NewServer(scheduledModelHandler(t, func(w http.ResponseWriter, req scheduledModelRequest) {
+				if req.Image {
 					t.Error("超长稿件不应生图")
 					w.WriteHeader(500)
 					return

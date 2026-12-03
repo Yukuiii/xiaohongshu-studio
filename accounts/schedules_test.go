@@ -85,6 +85,7 @@ func TestScheduledJobValidationAndIdentity(t *testing.T) {
 	require.Nil(t, job.NextRunAt)
 	require.Empty(t, job.UserID)
 	require.Equal(t, "咖啡", job.Name)
+	require.Equal(t, 1, job.ImageCount)
 	require.Equal(t, input.Prompt, job.Prompt)
 	require.Equal(t, "0 9 * * *", job.Cron)
 
@@ -111,6 +112,8 @@ func TestScheduledJobValidationAndIdentity(t *testing.T) {
 		func(value *ScheduledJobInput) { value.Name = strings.Repeat("名", 201) },
 		func(value *ScheduledJobInput) { value.Prompt = " " },
 		func(value *ScheduledJobInput) { value.PublicationType = "video" },
+		func(value *ScheduledJobInput) { value.ImageCount = -1 },
+		func(value *ScheduledJobInput) { value.ImageCount = 10 },
 		func(value *ScheduledJobInput) { value.Prompt = string([]byte{0xff}) },
 		func(value *ScheduledJobInput) { value.Prompt = strings.Repeat("长", 8193) },
 		func(value *ScheduledJobInput) { value.Timezone = "Local" },
@@ -239,6 +242,35 @@ func TestScheduleClaimRollbackAndClockRewind(t *testing.T) {
 	advanced, err := s.ScheduledJob(ctx, job.ID)
 	require.NoError(t, err)
 	require.Equal(t, now.Add(2*time.Minute), *advanced.NextRunAt)
+}
+
+func TestScheduleHistoricalSnapshotImageCount(t *testing.T) {
+	s, a := scheduleTestStore(t)
+	ctx := context.Background()
+	now := scheduleTestTime("2026-01-01T00:00:00Z")
+	input := scheduleTestInput(a.ID)
+	input.ImageCount = 7
+	job, err := s.CreateScheduledJob(ctx, input, now)
+	require.NoError(t, err)
+	for i, tc := range []struct {
+		snapshot string
+		want     int
+	}{
+		{`{"keyword":"旧关键词"}`, 1},
+		{`{"publication_type":"image"}`, 1},
+		{`{"publication_type":"long_text"}`, 0},
+	} {
+		_, err := s.db.Exec(`INSERT INTO schedule_runs (id, schedule_id, account_id, account_name, status, stage, scheduled_at, started_at, finished_at, snapshot)
+		 VALUES (?, ?, ?, ?, 'failed', 'finished', ?, ?, ?, ?)`, i, job.ID, a.ID, a.Name, i, i, i, tc.snapshot)
+		require.NoError(t, err)
+		history, _, err := s.ListScheduleRuns(ctx, job.ID, 1, 1)
+		require.NoError(t, err)
+		require.Len(t, history, 1)
+		require.Equal(t, tc.want, history[0].Snapshot.ImageCount)
+		var raw string
+		require.NoError(t, s.db.QueryRow(`SELECT snapshot FROM schedule_runs WHERE id = ?`, i).Scan(&raw))
+		require.Equal(t, tc.snapshot, raw)
+	}
 }
 
 func TestScheduleSnapshotDraftAndRestart(t *testing.T) {
@@ -509,18 +541,21 @@ func TestScheduleRetryIdempotencyAndCurrentConfiguration(t *testing.T) {
 	ctx := context.Background()
 	now := scheduleTestTime("2026-01-01T00:00:00Z")
 	input := scheduleTestInput(a.ID)
+	input.ImageCount = 9
 	job, err := s.CreateScheduledJob(ctx, input, now)
 	require.NoError(t, err)
 	runs, err := s.ClaimDueScheduleRuns(ctx, now.Add(time.Minute))
 	require.NoError(t, err)
 	require.Len(t, runs, 1)
 	source := runs[0]
+	require.Equal(t, 9, source.Snapshot.ImageCount)
 	require.NoError(t, s.UpdateScheduleRun(ctx, source.ID, ScheduleRunProgress{
 		Stage: "imaging", Title: "原稿标题", Content: "原稿正文", ImagePrompt: "原始图片提示词", Images: []string{"original-image"},
 	}))
 	require.NoError(t, s.FinishScheduleRun(ctx, source.ID, "failed", "生图模型尚未配置"))
 	summary, err := s.ScheduledJob(ctx, job.ID)
 	require.NoError(t, err)
+	require.Equal(t, 9, summary.ImageCount)
 	require.Equal(t, source.ID, summary.LastRunID)
 	require.Equal(t, "failed", summary.LastRunStatus)
 	require.Equal(t, "生图模型尚未配置", summary.LastRunError)
@@ -531,6 +566,7 @@ func TestScheduleRetryIdempotencyAndCurrentConfiguration(t *testing.T) {
 	paused, err := s.UpdateScheduledJob(ctx, job.ID, input, source.StartedAt)
 	require.NoError(t, err)
 	require.Nil(t, paused.NextRunAt)
+	require.Zero(t, paused.ImageCount)
 
 	type retryResult struct {
 		run     ScheduleRun
@@ -565,6 +601,9 @@ func TestScheduleRetryIdempotencyAndCurrentConfiguration(t *testing.T) {
 	require.Equal(t, source.ID, retry.RetryOfID)
 	require.Equal(t, source.ScheduledAt, retry.ScheduledAt, "重试不占用普通时点的唯一索引")
 	require.Equal(t, "long_text", retry.Snapshot.PublicationType)
+	var storedCount int
+	require.NoError(t, s.db.QueryRow(`SELECT json_extract(snapshot, '$.image_count') FROM schedule_runs WHERE id = ?`, retry.ID).Scan(&storedCount))
+	require.Zero(t, storedCount)
 	require.Equal(t, input.Prompt, retry.Snapshot.Prompt)
 	require.Equal(t, "composing", retry.Stage)
 	require.JSONEq(t, `[]`, string(retry.Sources))
@@ -582,11 +621,19 @@ func TestScheduleRetryIdempotencyAndCurrentConfiguration(t *testing.T) {
 	require.Nil(t, listed[0].NextRunAt)
 
 	require.NoError(t, s.FinishScheduleRun(ctx, retry.ID, "failed", "重试仍失败"))
+	input.PublicationType, input.ImageCount = "image", 4
+	_, err = s.UpdateScheduledJob(ctx, job.ID, input, source.StartedAt)
+	require.NoError(t, err)
+	listed, err = s.ListScheduledJobs(ctx)
+	require.NoError(t, err)
+	require.Len(t, listed, 1)
+	require.Equal(t, 4, listed[0].ImageCount)
 	existing, created, err := s.RetryScheduleRun(ctx, job.ID, source.ID, source.StartedAt)
 	require.NoError(t, err)
 	require.False(t, created)
 	require.Equal(t, retry.ID, existing.ID)
 	require.Equal(t, "failed", existing.Status)
+	require.Zero(t, existing.Snapshot.ImageCount)
 	secondRetry, created, err := s.RetryScheduleRun(ctx, job.ID, retry.ID, source.StartedAt)
 	require.NoError(t, err)
 	require.True(t, created)
@@ -600,6 +647,8 @@ func TestScheduleRetryIdempotencyAndCurrentConfiguration(t *testing.T) {
 	require.Equal(t, "原始图片提示词", history[2].ImagePrompt)
 	require.Equal(t, []string{"original-image"}, history[2].Images)
 	require.Equal(t, "image", history[2].Snapshot.PublicationType)
+	require.Equal(t, 9, history[2].Snapshot.ImageCount)
+	require.Equal(t, 4, history[0].Snapshot.ImageCount)
 }
 
 func TestScheduleRetryRejectsInvalidSourcesAndPreservesNextTime(t *testing.T) {

@@ -43,10 +43,10 @@ func TestScheduledMissingImageModelCanBeConfiguredAndRetriedOnlyOnce(t *testing.
 		return json.RawMessage(`{"status":"发布完成"}`), nil
 	})
 	png := base64.StdEncoding.EncodeToString(testPNG(t))
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/images/generations" {
+	upstream := httptest.NewServer(scheduledModelHandler(t, func(w http.ResponseWriter, req scheduledModelRequest) {
+		if req.Image {
 			imageCalls.Add(1)
-			json.NewEncoder(w).Encode(map[string]any{"data": []any{map[string]string{"b64_json": png}}})
+			writeScheduledImageFixture(w, png)
 			return
 		}
 		textCalls.Add(1)
@@ -146,8 +146,8 @@ func TestScheduledLongTextDoesNotRequireOrCallImageModel(t *testing.T) {
 		return json.RawMessage(`{"status":"发布完成"}`), nil
 	})
 	var images atomic.Int32
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/images/generations" {
+	upstream := httptest.NewServer(scheduledModelHandler(t, func(w http.ResponseWriter, req scheduledModelRequest) {
+		if req.Image {
 			images.Add(1)
 			w.WriteHeader(500)
 			return

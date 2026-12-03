@@ -625,3 +625,32 @@ func TestUpgradeVersionSevenMergesPromptsInPlace(t *testing.T) {
 		require.NoError(t, database.Close())
 	}
 }
+
+func TestUpgradeVersionEightDefaultsScheduleImageCounts(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "studio.db")
+	legacy, err := sql.Open("sqlite", path)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = legacy.Close() })
+	legacySchema, _, found := strings.Cut(schemaSQL, "-- schema version 9")
+	require.True(t, found)
+	_, err = legacy.Exec(legacySchema)
+	require.NoError(t, err)
+	_, err = legacy.Exec(`
+	 PRAGMA user_version = 8;
+	 INSERT INTO accounts (id, name, seed, created_at, updated_at) VALUES ('a', '作者', 1, 1, 1);
+	 INSERT INTO scheduled_jobs (id, name, account_id, account_name, prompt, publication_type, cron, timezone, created_at, updated_at)
+	 VALUES ('a1', '图文', 'a', '作者', '咖啡', 'image', '* * * * *', 'UTC', 1, 1),
+	 ('a2', '长文', 'a', '作者', '咖啡', 'long_text', '* * * * *', 'UTC', 1, 1);
+	 INSERT INTO schedule_runs (id, schedule_id, account_id, account_name, status, stage, scheduled_at, started_at, finished_at, snapshot)
+	 VALUES ('run', 'a1', 'a', '作者', 'failed', 'finished', 1, 1, 2, '{ "prompt": "旧提示词" }');`)
+	require.NoError(t, err)
+	require.NoError(t, legacy.Close())
+
+	database, err := Open(path)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, database.Close()) })
+	require.Equal(t, [][]any{{"a1", int64(1)}, {"a2", int64(0)}}, readRows(t, database, `SELECT id, image_count FROM scheduled_jobs ORDER BY id`))
+	var raw string
+	require.NoError(t, database.QueryRow(`SELECT snapshot FROM schedule_runs WHERE id = 'run'`).Scan(&raw))
+	require.Equal(t, `{ "prompt": "旧提示词" }`, raw)
+}

@@ -30,6 +30,7 @@ type ScheduledJobInput struct {
 	Timezone        string `json:"timezone"`
 	Enabled         bool   `json:"enabled"`
 	PublicationType string `json:"publication_type"`
+	ImageCount      int    `json:"image_count"`
 }
 
 type ScheduledJob struct {
@@ -47,6 +48,7 @@ type ScheduledJob struct {
 	CreatedAt       time.Time  `json:"created_at"`
 	UpdatedAt       time.Time  `json:"updated_at"`
 	PublicationType string     `json:"publication_type"`
+	ImageCount      int        `json:"image_count"`
 	LastRunID       string     `json:"last_run_id"`
 	LastRunStatus   string     `json:"last_run_status"`
 	LastRunError    string     `json:"last_run_error"`
@@ -94,7 +96,7 @@ type storedScheduleSnapshot struct {
 }
 
 const scheduledJobColumns = `id, name, account_id, account_name, user_id, prompt,
- cron, timezone, enabled, next_run_at, last_run_at, created_at, updated_at, publication_type`
+ cron, timezone, enabled, next_run_at, last_run_at, created_at, updated_at, publication_type, image_count`
 
 const scheduledJobSummaryColumns = `,
  COALESCE((SELECT id FROM schedule_runs WHERE schedule_id = scheduled_jobs.id ORDER BY started_at DESC, rowid DESC LIMIT 1), ''),
@@ -135,6 +137,24 @@ func NextScheduleTime(expression, timezone string, after time.Time) (time.Time, 
 	return next.UTC(), nil
 }
 
+// NormalizeScheduleImageCount 返回实际配图数：图文默认一张，长文不配图。
+func NormalizeScheduleImageCount(publicationType string, count int) (int, error) {
+	switch publicationType {
+	case "long_text":
+		return 0, nil
+	case "", "image":
+		if count == 0 {
+			return 1, nil
+		}
+		if count < 0 || count > 9 {
+			return 0, fmt.Errorf("%w: 图文配图数必须在 1 到 9 之间", ErrInvalid)
+		}
+		return count, nil
+	default:
+		return 0, fmt.Errorf("%w: 发布类型必须是 image 或 long_text", ErrInvalid)
+	}
+}
+
 func normalizeScheduledJob(input ScheduledJobInput, now time.Time) (ScheduledJobInput, *time.Time, error) {
 	input.Prompt = strings.TrimSpace(input.Prompt)
 	if input.Prompt == "" || !utf8.ValidString(input.Prompt) || utf8.RuneCountInString(input.Prompt) > 8192 {
@@ -154,9 +174,11 @@ func normalizeScheduledJob(input ScheduledJobInput, now time.Time) (ScheduledJob
 	if input.PublicationType == "" {
 		input.PublicationType = "image"
 	}
-	if input.PublicationType != "image" && input.PublicationType != "long_text" {
-		return input, nil, fmt.Errorf("%w: 发布类型必须是 image 或 long_text", ErrInvalid)
+	count, err := NormalizeScheduleImageCount(input.PublicationType, input.ImageCount)
+	if err != nil {
+		return input, nil, err
 	}
+	input.ImageCount = count
 	next, err := NextScheduleTime(input.Cron, input.Timezone, now)
 	if err != nil {
 		return input, nil, err
@@ -193,13 +215,13 @@ func (s *Store) CreateScheduledJob(ctx context.Context, input ScheduledJobInput,
 		ID: id, Name: input.Name, AccountID: a.ID, AccountName: a.Name, UserID: a.UserID,
 		Prompt: input.Prompt, Cron: input.Cron, Timezone: input.Timezone,
 		Enabled: input.Enabled, NextRunAt: next, CreatedAt: now, UpdatedAt: now,
-		PublicationType: input.PublicationType,
+		PublicationType: input.PublicationType, ImageCount: input.ImageCount,
 	}
 	_, err = s.db.ExecContext(ctx, `INSERT INTO scheduled_jobs (`+scheduledJobColumns+`)
-	 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?)`,
+	 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?)`,
 		job.ID, job.Name, job.AccountID, job.AccountName, job.UserID, job.Prompt,
 		job.Cron, job.Timezone, boolInt(job.Enabled),
-		nullableTime(job.NextRunAt), now.UnixMilli(), now.UnixMilli(), job.PublicationType)
+		nullableTime(job.NextRunAt), now.UnixMilli(), now.UnixMilli(), job.PublicationType, job.ImageCount)
 	return job, err
 }
 
@@ -223,10 +245,10 @@ func (s *Store) UpdateScheduledJob(ctx context.Context, id string, input Schedul
 	}
 	return scanScheduledJob(s.db.QueryRowContext(ctx, `UPDATE scheduled_jobs SET
 	 name = ?, account_id = ?, account_name = ?, user_id = ?, prompt = ?,
-	 cron = ?, timezone = ?, enabled = ?, next_run_at = ?, updated_at = ?, publication_type = ?
+	 cron = ?, timezone = ?, enabled = ?, next_run_at = ?, updated_at = ?, publication_type = ?, image_count = ?
 	 WHERE id = ? AND deleted = 0 RETURNING `+scheduledJobColumns,
 		input.Name, a.ID, a.Name, a.UserID, input.Prompt,
-		input.Cron, input.Timezone, boolInt(input.Enabled), nullableTime(next), now.UnixMilli(), input.PublicationType, id), false)
+		input.Cron, input.Timezone, boolInt(input.Enabled), nullableTime(next), now.UnixMilli(), input.PublicationType, input.ImageCount, id), false)
 }
 
 func (s *Store) DeleteScheduledJob(ctx context.Context, id string) error {
@@ -581,7 +603,7 @@ func scanScheduledJob(scanner interface{ Scan(...any) error }, withSummary bool)
 	var created, updated int64
 	fields := []any{&job.ID, &job.Name, &job.AccountID, &job.AccountName, &job.UserID,
 		&job.Prompt, &job.Cron, &job.Timezone,
-		&enabled, &next, &last, &created, &updated, &job.PublicationType}
+		&enabled, &next, &last, &created, &updated, &job.PublicationType, &job.ImageCount}
 	if withSummary {
 		fields = append(fields, &job.LastRunID, &job.LastRunStatus, &job.LastRunError, &job.ActiveRunID)
 	}
@@ -591,6 +613,11 @@ func scanScheduledJob(scanner interface{ Scan(...any) error }, withSummary bool)
 		}
 		return ScheduledJob{}, err
 	}
+	count, err := NormalizeScheduleImageCount(job.PublicationType, job.ImageCount)
+	if err != nil {
+		return ScheduledJob{}, err
+	}
+	job.ImageCount = count
 	job.Enabled = enabled != 0
 	job.CreatedAt, job.UpdatedAt = time.UnixMilli(created).UTC(), time.UnixMilli(updated).UTC()
 	if next.Valid {
@@ -656,7 +683,12 @@ func scanScheduleRun(scanner interface{ Scan(...any) error }, withResult bool) (
 	if err := json.Unmarshal([]byte(snapshot), &stored); err != nil {
 		return ScheduleRun{}, err
 	}
+	count, err := NormalizeScheduleImageCount(stored.PublicationType, stored.ImageCount)
+	if err != nil {
+		return ScheduleRun{}, err
+	}
 	run.Snapshot = stored.ScheduledJob
+	run.Snapshot.ImageCount = count
 	if run.Snapshot.Prompt == "" {
 		run.Snapshot.Prompt = stored.Keyword
 		if strings.TrimSpace(stored.Instructions) != "" {

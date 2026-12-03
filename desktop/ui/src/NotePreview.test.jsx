@@ -12,7 +12,7 @@ it("同时呈现两篇独立的只读笔记，长文无图时直接显示文字"
   const api = vi.fn();
   render(<>
     <NotePreview title="长文标题" content={"第一段\n第二段"} tags={["早餐", "#随笔"]} accountName="账号甲" publicationType="long_text" images={[]} api={api} caption="历史执行" />
-    <NotePreview title="图文标题" content="另一篇笔记" accountName="账号乙" publicationType="image" imageDataURL="data:image/webp;base64,AA==" api={api} />
+    <NotePreview title="图文标题" content="另一篇笔记" accountName="账号乙" publicationType="image" imageDataURLs={["data:image/webp;base64,AA=="]} api={api} />
   </>);
   const [text, photo] = screen.getAllByRole("figure", { name: "只读笔记预览" });
   expect(within(text).getByText("第一段 第二段")).toBeVisible();

@@ -52,7 +52,7 @@ func TestLogUpstreamErrorExtractsKnownFields(t *testing.T) {
 			resp.Header.Set(tc.header, "req-20260101-abc")
 			resp.Header.Set("Content-Type", tc.contentType)
 			entry, raw := captureUpstreamDiagnostic(t, func() {
-				logUpstreamError("/responses", resp, LLMConfig{}, []byte(tc.body))
+				logUpstreamError(textGeneration, resp, LLMConfig{}, []byte(tc.body))
 			})
 			require.Equal(t, "/responses", entry["endpoint"])
 			require.EqualValues(t, tc.status, entry["http_status"])
@@ -75,12 +75,12 @@ func TestLogUpstreamErrorExtractsKnownFields(t *testing.T) {
 }
 
 func TestModelFailuresWriteDiagnostics(t *testing.T) {
-	for _, route := range []string{"/responses", "/models", "/images/generations", "image_download"} {
-		t.Run(route, func(t *testing.T) {
+	for _, op := range []modelOperation{textGeneration, modelList, imageGeneration} {
+		t.Run(string(op), func(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				w.Header().Set("Content-Type", "application/json")
 				w.Header().Set("X-Oneapi-Request-Id", "req-42")
-				if route != "/responses" {
+				if op != textGeneration {
 					w.WriteHeader(502)
 				}
 				io.WriteString(w, `{"status":"failed","error":{"type":"gateway_error","code":"no_channel","message":"分组暂无可用渠道"},"debug":"do-not-log"}`)
@@ -90,20 +90,19 @@ func TestModelFailuresWriteDiagnostics(t *testing.T) {
 			entry, raw := captureUpstreamDiagnostic(t, func() {
 				c := newLLMClient()
 				var err error
-				switch route {
-				case "/responses":
+				switch op {
+				case textGeneration:
 					_, err = c.generateText(t.Context(), cfg, "private-system", "private-user")
-				case "/models":
+				case modelList:
 					_, err = c.listModels(t.Context(), cfg)
-				case "/images/generations":
+				case imageGeneration:
 					_, err = c.generateImage(t.Context(), cfg, "private-prompt")
-				case "image_download":
-					_, err = c.downloadImage(t.Context(), server.URL+"/picture?signature=private-query", cfg, "private-prompt")
 				}
 				require.Error(t, err)
 				require.NotContains(t, err.Error(), "do-not-log")
 			})
-			require.Equal(t, route, entry["endpoint"])
+			require.Equal(t, op.endpoint(), entry["endpoint"])
+			require.Equal(t, string(op), entry["operation"])
 			require.Equal(t, "分组暂无可用渠道", entry["upstream_message"])
 			require.Equal(t, "req-42", entry["request_id"])
 			require.NotContains(t, raw, "private-")
@@ -139,7 +138,7 @@ func TestLogUpstreamErrorOmitsUnsafeFields(t *testing.T) {
 			resp.Header.Set("Content-Type", tc.media)
 			resp.Header.Set("X-Request-ID", key)
 			entry, raw := captureUpstreamDiagnostic(t, func() {
-				logUpstreamError(signed, resp, LLMConfig{APIKey: key}, []byte(tc.body), prompt, signed)
+				logUpstreamError(modelOperation(signed), resp, LLMConfig{APIKey: key}, []byte(tc.body), prompt, signed)
 			})
 			require.Equal(t, "unknown", entry["endpoint"])
 			for _, field := range []string{"upstream_message", "upstream_code", "upstream_type", "request_id"} {

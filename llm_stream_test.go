@@ -17,6 +17,11 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func readTextStream(r io.Reader) (string, error) {
+	data, err := readResponseStream(r, make(textStream), maxLLMResponseBytes)
+	return string(data), err
+}
+
 func frame(data string) string { return "data: " + data + "\n\n" }
 
 const completedWithoutOutput = `{"type":"response.completed","response":{"status":"completed","output":[]}}`
