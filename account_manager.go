@@ -136,7 +136,8 @@ func NewAccountManager(store *accounts.Store) *AccountManager {
 		return err
 	}
 	m.factory = func(a accounts.Account, profile string, headless bool, initial []byte) (accountBrowser, error) {
-		opts := []browser.Option{browser.WithUserDataDir(profile), browser.WithDownloadDir(store.DownloadPath(a.ID)), browser.WithFingerprintSeed(a.Seed), browser.WithProxy(configs.Proxy())}
+		proxy := configs.Proxy()
+		opts := []browser.Option{browser.WithUserDataDir(profile), browser.WithDownloadDir(store.DownloadPath(a.ID)), browser.WithFingerprintSeed(a.Seed), browser.WithProxy(proxy.Endpoint), browser.WithProxyBypass(proxy.BypassList())}
 		if initial != nil {
 			opts = append(opts, browser.WithCookies(initial))
 		}

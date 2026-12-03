@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -27,6 +28,7 @@ import (
 type browserConfig struct {
 	fingerprintSeed int
 	proxy           string
+	proxyBypass     []string
 	userDataDir     string
 	userDataDirSet  bool
 	downloadDir     string
@@ -36,9 +38,15 @@ type browserConfig struct {
 
 type Option func(*browserConfig)
 
-// WithProxy 设置代理（http/https/socks5）。空字符串视为不启用。
+// WithProxy 设置代理（http/https/socks5），空字符串明确使用直连。
 func WithProxy(proxy string) Option {
 	return func(c *browserConfig) { c.proxy = proxy }
+}
+
+// WithProxyBypass 传入与后台会话一致的旁路规则。
+func WithProxyBypass(rules []string) Option {
+	rules = slices.Clone(rules)
+	return func(c *browserConfig) { c.proxyBypass = slices.Clone(rules) }
 }
 
 // WithFingerprintSeed 固定指纹 seed，seed<=0 时每次随机。
@@ -260,10 +268,17 @@ func browserLauncher(headless bool, cfg *browserConfig, profile string) *launche
 	l := launcher.New().Headless(headless).UserDataDir(profile).RemoteDebuggingPort(0).
 		Leakless(false).Set("no-sandbox").Set("fingerprint", strconv.Itoa(seed)).
 		Set("fingerprint-platform", platform).Set("fingerprint-brand", "Chrome").
-		Set("lang", "zh-CN").Set("no-startup-window").Delete("proxy-server")
+		Set("lang", "zh-CN").Set("no-startup-window").
+		Delete("proxy-server").Delete("proxy-bypass-list").Delete("proxy-pac-url").
+		Delete("proxy-auto-detect").Delete("no-proxy-server")
 	if cfg.proxy != "" {
 		l.Proxy(cfg.proxy)
+		if len(cfg.proxyBypass) > 0 {
+			l.Set("proxy-bypass-list", strings.Join(cfg.proxyBypass, ";"))
+		}
 		logrus.Infof("Using proxy: %s", maskProxyCredentials(cfg.proxy))
+	} else {
+		l.Set("no-proxy-server")
 	}
 	return l
 }

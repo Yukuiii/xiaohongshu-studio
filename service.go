@@ -295,9 +295,11 @@ func (s *XiaohongshuService) OpenLoginBrowser(ctx context.Context) (response *Lo
 			b.Close()
 		}
 	}()
+	proxy := configs.Proxy()
 	b = browser.NewBrowser(false,
 		browser.WithFingerprintSeed(configs.FingerprintSeed()),
-		browser.WithProxy(configs.Proxy()),
+		browser.WithProxy(proxy.Endpoint),
+		browser.WithProxyBypass(proxy.BypassList()),
 	)
 	page := b.NewPage()
 	if err := page.Context(ctx).Timeout(5 * time.Second).SetWindow(&proto.BrowserBounds{WindowState: loginWindowState()}); err != nil {
@@ -954,9 +956,11 @@ func (s *XiaohongshuService) newBrowser(ctx context.Context) (*browserLease, err
 		}
 		return s.account.borrowBrowser(ctx, true)
 	}
+	proxy := configs.Proxy()
 	b := browser.NewBrowser(configs.IsHeadless(),
 		browser.WithFingerprintSeed(configs.FingerprintSeed()),
-		browser.WithProxy(configs.Proxy()),
+		browser.WithProxy(proxy.Endpoint),
+		browser.WithProxyBypass(proxy.BypassList()),
 	)
 	return &browserLease{accountBrowser: b, release: b.Close}, nil
 }

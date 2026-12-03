@@ -11,8 +11,6 @@ var (
 	useHeadless = true
 
 	fingerprintSeed = 0
-
-	proxy = ""
 )
 
 func InitHeadless(h bool) {
@@ -45,14 +43,6 @@ func FingerprintSeedFromEnv() int {
 		return 0
 	}
 	return seed
-}
-
-func SetProxy(p string) {
-	proxy = p
-}
-
-func Proxy() string {
-	return proxy
 }
 
 // ProxyFromEnv 从 XHS_PROXY 环境变量读取代理地址。env 读取集中在配置层。

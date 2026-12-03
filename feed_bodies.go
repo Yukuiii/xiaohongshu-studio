@@ -3,13 +3,9 @@ package main
 import (
 	"context"
 	"fmt"
-	"net"
 	"net/http"
 	"net/url"
-	"strings"
 	"sync"
-
-	xproxy "golang.org/x/net/proxy"
 
 	"github.com/Yukuiii/xiaohongshu-studio/configs"
 	"github.com/Yukuiii/xiaohongshu-studio/xiaohongshu"
@@ -79,41 +75,27 @@ func runFeedBodyBatch(ctx context.Context, items []FeedBodyRequest, fetch feedBo
 	return results
 }
 
-// newSessionHTTPClient 构造与浏览器一致的代理配置，供账号会话只读请求使用。
+// newSessionHTTPClient 使用启动时的配置，不继承另一套环境代理或故障直连。
 func newSessionHTTPClient() (*http.Client, error) {
+	cfg := configs.Proxy()
 	transport := http.DefaultTransport.(*http.Transport).Clone()
-	proxyValue := strings.TrimSpace(configs.Proxy())
-	if proxyValue == "" {
-		return &http.Client{Transport: transport}, nil
-	}
-	proxyURL, err := url.Parse(proxyValue)
-	if err != nil || proxyURL.Host == "" {
-		return nil, fmt.Errorf("代理地址无效: %s", proxyValue)
-	}
-
-	switch proxyURL.Scheme {
-	case "http", "https":
-		transport.Proxy = http.ProxyURL(proxyURL)
-	case "socks5", "socks5h":
-		var auth *xproxy.Auth
-		if proxyURL.User != nil {
-			password, _ := proxyURL.User.Password()
-			auth = &xproxy.Auth{User: proxyURL.User.Username(), Password: password}
+	transport.Proxy = nil
+	switch cfg.Mode {
+	case configs.ProxyDirect:
+	case configs.ProxyManual:
+		proxyURL, err := url.Parse(cfg.Endpoint)
+		if err != nil || proxyURL.Hostname() == "" || proxyURL.User != nil {
+			return nil, fmt.Errorf("代理配置无效，请检查网络设置")
 		}
-		dialer, err := xproxy.SOCKS5("tcp", proxyURL.Host, auth, xproxy.Direct)
-		if err != nil {
-			return nil, fmt.Errorf("准备代理失败: %w", err)
-		}
-		contextDialer, ok := dialer.(xproxy.ContextDialer)
-		if !ok {
-			return nil, fmt.Errorf("代理不支持可取消的拨号")
-		}
-		transport.Proxy = nil
-		transport.DialContext = func(ctx context.Context, network, address string) (net.Conn, error) {
-			return contextDialer.DialContext(ctx, network, address)
+		// 标准 Transport 原生支持 HTTP CONNECT、HTTPS 代理和 SOCKS5。
+		transport.Proxy = func(request *http.Request) (*url.URL, error) {
+			if cfg.Bypasses(request.URL.Hostname()) {
+				return nil, nil
+			}
+			return proxyURL, nil
 		}
 	default:
-		return nil, fmt.Errorf("不支持的代理协议: %s", proxyURL.Scheme)
+		return nil, fmt.Errorf("代理模式无效，请检查网络设置")
 	}
 	return &http.Client{Transport: transport}, nil
 }

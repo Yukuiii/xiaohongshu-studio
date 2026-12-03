@@ -77,6 +77,12 @@ func main() {
 	}
 
 	logrus.Infof("xiaohongshu-studio version: %s", version)
+	proxy, err := configs.ResolveProxy(context.Background())
+	if err != nil {
+		logrus.Fatal(err)
+	}
+	configs.SetProxy(proxy)
+	logrus.Infof("小红书网络配置: %s（%s）", proxy.Mode, proxy.Source)
 	database, err := db.Open(defaultDBPath())
 	if err != nil {
 		logrus.Fatalf("无法初始化数据库: %v", err)
@@ -99,7 +105,6 @@ func main() {
 	logrus.Infof("using browser binary: %s", binPath)
 
 	configs.InitHeadless(true)
-	configs.SetProxy(configs.ProxyFromEnv())
 	store, err := accounts.Open(defaultAccountsRoot(), database)
 	if err != nil {
 		logrus.Fatalf("无法初始化账号存储: %v", err)

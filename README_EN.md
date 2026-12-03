@@ -57,6 +57,12 @@ Sign-in uses a local browser window only. Opening or ending that window continue
 
 Signing in again uses a candidate profile and activates it only after checking the bound identity and saving the browser data. Cancellation, failure, or scanning with the wrong account preserves the previous profile.
 
+## Network proxy
+
+At startup, the desktop app reads the current user's manual macOS or Windows proxy settings. The Xiaohongshu browser, identity checks, background checks, and reference-body requests share the same proxy and bypass rules. `XHS_PROXY` explicitly overrides the system settings. A failed proxy does not trigger a direct fallback. PAC, auto-discovery, and proxies requiring credentials are not supported; see [advanced network configuration](./desktop/README.md#高级环境配置).
+
+After changing system settings, quit completely from the tray and reopen the application; closing its window does not reload the proxy. The proxy client can still route Xiaohongshu through DIRECT, so using a proxy does not guarantee a particular node's exit IP.
+
 ## Publication and schedules
 
 Each account accepts one unfinished publication task. Accepted tasks use the submitted snapshot, unaffected by subsequent draft edits. Queued tasks resume after restart. Interrupted running tasks become uncertain and are never automatically resubmitted.

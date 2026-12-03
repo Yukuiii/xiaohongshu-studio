@@ -61,6 +61,11 @@ func TestOptions(t *testing.T) {
 	cfg := &browserConfig{}
 	WithFingerprintSeed(98759)(cfg)
 	WithProxy("http://127.0.0.1:8080")(cfg)
+	bypass := []string{"*.local", "10.0.0.0/8"}
+	proxyOption := WithProxyBypass(bypass)
+	bypass[0] = "*"
+	proxyOption(cfg)
+	assert.Equal(t, []string{"*.local", "10.0.0.0/8"}, cfg.proxyBypass)
 	WithUserDataDir("/profiles/a")(cfg)
 	WithDownloadDir("/downloads/a")(cfg)
 	data := []byte("[]")
@@ -130,6 +135,7 @@ func TestBrowserFlagsIgnoreGlobalRodProfile(t *testing.T) {
 	require.Equal(t, "/accounts/a/profile", l.Get("user-data-dir"))
 	require.Equal(t, "0", l.Get("remote-debugging-port"))
 	require.False(t, l.Has("proxy-server"))
+	require.True(t, l.Has("no-proxy-server"), "直连配置不能再交给环境自动选择")
 	require.Equal(t, "23088", l.Get("fingerprint"))
 	require.Equal(t, "Chrome", l.Get("fingerprint-brand"))
 	require.Equal(t, "zh-CN", l.Get("lang"))
@@ -144,11 +150,16 @@ func TestBrowserFlagsIgnoreGlobalRodProfile(t *testing.T) {
 	require.False(t, l.Has("restore-last-session"))
 	cfg.userDataDirSet = true
 	cfg.proxy = "http://127.0.0.1:8080"
+	cfg.proxyBypass = []string{"localhost", "*.local", "192.168.0.0/16"}
 	l = browserLauncher(false, cfg, "/accounts/b/profile")
 	require.False(t, l.Has("headless"))
 	require.True(t, l.Has("no-startup-window"))
 	require.False(t, l.Has("restore-last-session"))
 	require.Equal(t, cfg.proxy, l.Get("proxy-server"))
+	require.Equal(t, "localhost;*.local;192.168.0.0/16", l.Get("proxy-bypass-list"))
+	require.False(t, l.Has("no-proxy-server"))
+	require.False(t, l.Has("proxy-pac-url"))
+	require.False(t, l.Has("proxy-auto-detect"))
 }
 
 func TestProfileRejectsConcurrentAndSymlinkReuse(t *testing.T) {

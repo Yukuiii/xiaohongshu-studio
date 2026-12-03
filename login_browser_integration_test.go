@@ -180,7 +180,9 @@ func TestLoginBrowserClosesBrowserOnNavigationFailure(t *testing.T) {
 		configs.SetProxy(oldProxy)
 		defaults.Dir = oldDir
 	}()
-	configs.SetProxy(proxy.URL)
+	proxyConfig, err := configs.ParseProxy(proxy.URL, nil)
+	require.NoError(t, err)
+	configs.SetProxy(proxyConfig)
 	profileDir := t.TempDir()
 	defaults.Dir = profileDir
 	isolateDataRoot(t)
